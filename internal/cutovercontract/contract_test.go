@@ -48,9 +48,14 @@ func (f *fakePlane) Complete(_ context.Context, _ Lease, result []byte) error {
 	return nil
 }
 
-func (f *fakePlane) Release(_ context.Context, _ Lease) error       { return nil }
-func (f *fakePlane) FailRetryable(_ context.Context, _ Lease) error { return nil }
-func (f *fakePlane) FailTerminal(_ context.Context, _ Lease) error  { return nil }
+func (f *fakePlane) Release(_ context.Context, _ Lease) error { return nil }
+func (f *fakePlane) FailRetryable(_ context.Context, _ Lease, _ FailureDetail) error {
+	return nil
+}
+
+func (f *fakePlane) FailTerminal(_ context.Context, _ Lease, _ FailureDetail) error {
+	return nil
+}
 
 func TestSeamFakesSatisfyInterfaces(t *testing.T) {
 	var _ Runner = fakeRunner{}
@@ -165,7 +170,9 @@ func TestClaimRequestWireNames(t *testing.T) {
 // work_item_id, claim_id, fencing_token, owner_id, observed_at,
 // lease_duration_ns. The pre-conformance host-seam names (producer_id,
 // lease_id, result_json) have no spec slot — the live plane rejects
-// them — so they must not appear here.
+// them — so they must not appear here. A zero-detail mutation (every
+// non-fail outcome) marshals exactly these keys, byte-identical to
+// the pre-telemetry wire shape.
 func TestClaimMutationWireNames(t *testing.T) {
 	out := ClaimMutation{
 		WorkItemID: "w", ClaimID: "c", FencingToken: 7,
@@ -175,5 +182,90 @@ func TestClaimMutationWireNames(t *testing.T) {
 	want := []string{"work_item_id", "claim_id", "fencing_token", "owner_id", "observed_at", "lease_duration_ns"}
 	if got := wireKeys(t, out); !sameKeys(got, want) {
 		t.Fatalf("mutation keys = %v, want %v", got, want)
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	wantBytes := `{"work_item_id":"w","claim_id":"c","fencing_token":7,"owner_id":"p","observed_at":"2026-11-08T01:00:00Z","lease_duration_ns":60000000000}`
+	if string(raw) != wantBytes {
+		t.Fatalf("zero-detail mutation = %s, want byte-identical %s", raw, wantBytes)
+	}
+}
+
+// TestClaimMutationFailureWireNames pins the failure telemetry names
+// to workflowv1 verbatim, including the omitempty behavior:
+// FailureTerminal false omits the key entirely (retryable fails),
+// true renders it (terminal fails).
+func TestClaimMutationFailureWireNames(t *testing.T) {
+	base := ClaimMutation{
+		WorkItemID: "w", ClaimID: "c", FencingToken: 7,
+		OwnerID: "p", ObservedAt: time.Date(2026, 11, 8, 1, 0, 0, 0, time.UTC),
+		LeaseDuration:     60 * time.Second,
+		FailureClass:      "rate_limited",
+		FailureMessage:    "slow down",
+		FailureOperation:  "collector_run",
+		FailureStatusCode: 429,
+		VisibleAt:         time.Date(2026, 11, 8, 1, 0, 30, 0, time.UTC),
+	}
+	wantRetryable := []string{
+		"work_item_id", "claim_id", "fencing_token", "owner_id", "observed_at", "lease_duration_ns",
+		"failure_class", "failure_message", "failure_operation", "failure_status_code", "visible_at",
+	}
+	if got := wireKeys(t, base); !sameKeys(got, wantRetryable) {
+		t.Fatalf("retryable mutation keys = %v, want %v (failure_terminal omitted)", got, wantRetryable)
+	}
+	base.FailureTerminal = true
+	base.VisibleAt = time.Time{}
+	wantTerminal := append(append([]string{}, wantRetryable[:10]...), "failure_terminal")
+	if got := wireKeys(t, base); !sameKeys(got, wantTerminal) {
+		t.Fatalf("terminal mutation keys = %v, want %v (visible_at omitted)", got, wantTerminal)
+	}
+	raw, err := json.Marshal(base)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("remarshal: %v", err)
+	}
+	if string(decoded["failure_terminal"]) != `true` {
+		t.Fatalf("failure_terminal = %s, want true", decoded["failure_terminal"])
+	}
+}
+
+// TestClaimMutationRoundTrip proves the custom wire coding is
+// symmetric: a mutation with and without VisibleAt survives a
+// marshal/unmarshal cycle unchanged, and a body without visible_at
+// decodes with a zero time.
+func TestClaimMutationRoundTrip(t *testing.T) {
+	withVisible := ClaimMutation{
+		WorkItemID: "w", ClaimID: "c", FencingToken: 7, OwnerID: "p",
+		ObservedAt:        time.Date(2026, 11, 8, 1, 0, 0, 0, time.UTC),
+		LeaseDuration:     time.Minute,
+		FailureClass:      "rate_limited",
+		FailureMessage:    "slow down",
+		FailureOperation:  "collector_run",
+		FailureStatusCode: 429,
+		VisibleAt:         time.Date(2026, 11, 8, 1, 0, 30, 0, time.UTC),
+	}
+	for _, in := range []ClaimMutation{withVisible, {
+		WorkItemID: "w", ClaimID: "c", FencingToken: 7, OwnerID: "p",
+		ObservedAt: withVisible.ObservedAt, LeaseDuration: time.Minute,
+	}} {
+		raw, err := json.Marshal(in)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		var out ClaimMutation
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("unmarshal %s: %v", raw, err)
+		}
+		if out != in {
+			t.Fatalf("round trip = %+v, want %+v", out, in)
+		}
+	}
+	if err := json.Unmarshal([]byte(`{"work_item_id":123}`), &ClaimMutation{}); err == nil {
+		t.Fatal("unmarshal ill-typed body = nil, want decode error")
 	}
 }

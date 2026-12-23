@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -20,15 +21,16 @@ import (
 // kind, the config handle, the claim-plane URL, and the poll/lease
 // timings.
 const (
-	envProducerID      = "ESHU_EXTENSIONHOST_CUTOVER_PRODUCER_ID"
-	envProducerVersion = "ESHU_EXTENSIONHOST_CUTOVER_PRODUCER_VERSION"
-	envInstanceID      = "ESHU_COMPONENT_COLLECTOR_INSTANCE_ID"
-	envScopeKind       = "ESHU_COMPONENT_COLLECTOR_SCOPE_KIND"
-	envConfigHandle    = "ESHU_COMPONENT_COLLECTOR_CONFIG_HANDLE"
-	envConfigPath      = "ESHU_COMPONENT_COLLECTOR_CONFIG_PATH"
-	envClaimPlaneURL   = "ESHU_WORKFLOW_CLAIM_PLANE_URL"
-	envPollInterval    = "ESHU_COMPONENT_COLLECTOR_POLL_INTERVAL"
-	envLeaseTTL        = "ESHU_COMPONENT_COLLECTOR_CLAIM_LEASE_TTL"
+	envProducerID       = "ESHU_EXTENSIONHOST_CUTOVER_PRODUCER_ID"
+	envProducerVersion  = "ESHU_EXTENSIONHOST_CUTOVER_PRODUCER_VERSION"
+	envInstanceID       = "ESHU_COMPONENT_COLLECTOR_INSTANCE_ID"
+	envScopeKind        = "ESHU_COMPONENT_COLLECTOR_SCOPE_KIND"
+	envConfigHandle     = "ESHU_COMPONENT_COLLECTOR_CONFIG_HANDLE"
+	envConfigPath       = "ESHU_COMPONENT_COLLECTOR_CONFIG_PATH"
+	envClaimPlaneURL    = "ESHU_WORKFLOW_CLAIM_PLANE_URL"
+	envPollInterval     = "ESHU_COMPONENT_COLLECTOR_POLL_INTERVAL"
+	envLeaseTTL         = "ESHU_COMPONENT_COLLECTOR_CLAIM_LEASE_TTL"
+	envClaimMaxAttempts = "ESHU_COMPONENT_COLLECTOR_CLAIM_MAX_ATTEMPTS"
 )
 
 // Defaults mirror the in-tree fallbacks: the component scope kind, a
@@ -41,12 +43,20 @@ const (
 	defaultLeaseTTL     = 60 * time.Second
 )
 
+// DefaultClaimMaxAttempts is the attempt budget a retryable failure
+// escalates to terminal at when Config.MaxAttempts is non-positive. It
+// matches the in-tree workflow.DefaultClaimMaxAttempts() value (10),
+// so the extracted host and the in-tree runners exhaust a claim on
+// the same attempt.
+const DefaultClaimMaxAttempts = 10
+
 // Config is the enabled-flow worker wiring. Every field but Logger
-// comes from the environment via ConfigFromEnv; Loop trusts a
-// constructed Config and fails closed only on collaborator or identity
-// misuse. Logger carries the host's structured logger for claim
-// outcome lines (a nil logger stays silent); it is set by the host
-// process, never from the environment.
+// and Clock comes from the environment via ConfigFromEnv; Loop trusts
+// a constructed Config and fails closed only on collaborator or
+// identity misuse. Logger carries the host's structured logger for
+// claim outcome lines (a nil logger stays silent) and Clock supplies
+// now for retry-visibility stamps (nil reads the wall clock); both
+// are set by the host process, never from the environment.
 type Config struct {
 	// ProducerID and ProducerVersion pin the holder identity every
 	// grant decision evaluates under. They are never derived silently.
@@ -92,9 +102,34 @@ type Config struct {
 	// always a third of LeaseTTL, so the in-tree heartbeat<lease law
 	// holds by construction.
 	HeartbeatInterval time.Duration
+	// MaxAttempts is the attempt budget for retryable failures: once a
+	// lease's granted attempt reaches it, a retryable failure escalates
+	// to terminal instead of requeueing. Non-positive selects
+	// DefaultClaimMaxAttempts.
+	MaxAttempts int
 	// Logger receives claim outcome lines. See the Config doc: set by
 	// the host process, never from the environment.
 	Logger *slog.Logger
+	// Clock supplies now for retry-visibility stamps. See the Config
+	// doc: set by the host process or tests, never from the
+	// environment.
+	Clock func() time.Time
+}
+
+// maxAttempts resolves the effective attempt budget.
+func (c Config) maxAttempts() int {
+	if c.MaxAttempts > 0 {
+		return c.MaxAttempts
+	}
+	return DefaultClaimMaxAttempts
+}
+
+// now reads the configured clock, or the wall clock when unset.
+func (c Config) now() time.Time {
+	if c.Clock != nil {
+		return c.Clock().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // ConfigFromEnv resolves the worker wiring from the environment. It
@@ -144,6 +179,10 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	if leaseTTL/3 <= 0 {
 		return Config{}, fmt.Errorf("%s must derive a positive heartbeat interval (leaseTTL/3 > 0)", envLeaseTTL)
 	}
+	maxAttempts, err := envMaxAttempts(getenv)
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
 		ProducerID:          producerID,
 		ProducerVersion:     producerVersion,
@@ -156,7 +195,24 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		PollInterval:        pollInterval,
 		LeaseTTL:            leaseTTL,
 		HeartbeatInterval:   leaseTTL / 3,
+		MaxAttempts:         maxAttempts,
 	}, nil
+}
+
+// envMaxAttempts resolves the optional attempt-budget knob: blank
+// selects the zero value (the default budget applies at use), a
+// present value must parse as a positive integer. The error names the
+// variable only, never the value.
+func envMaxAttempts(getenv func(string) string) (int, error) {
+	raw := strings.TrimSpace(getenv(envClaimMaxAttempts))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", envClaimMaxAttempts)
+	}
+	return value, nil
 }
 
 // loadExtensionConfig reads the opaque extension config object from

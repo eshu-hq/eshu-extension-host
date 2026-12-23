@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -100,18 +99,25 @@ type childContract struct {
 // immediately after its outcome lands.
 //
 // Outcomes partition on the run result: a complete-state success commits
-// the verbatim result and then completes the state-only claim; a
-// successful run with any other state fails the claim retryable and
-// releases the hold before any commit call, so the single-call lane
-// takes only complete results (issue #25); a run error fails the claim
-// retryable and releases the hold; a commit failure fails per the same
-// classifier without ever completing, so only the commit ack moves the
-// epoch. A grant denial — any error wrapping
-// cutovercontract.ErrGrantDenied, from the run, the commit, or the
-// complete — fails the claim terminal, as does a terminally refused
-// carrier wrapping cutovercontract.ErrTerminalCarrier. Outcome calls are best-effort:
-// their errors never stop the loop. A cancelled context skips outcome
-// calls and returns, leaving the held lease to plane-side expiry.
+// the verbatim result and then completes the state-only claim, so the
+// single-call lane takes only complete results (issue #25); a
+// successful run with the exact terminal state fails the claim
+// terminal before any commit call (issue #33 deliberately routes the
+// satellite's own terminal verdict terminal instead of requeueing
+// it), and any other non-complete state fails retryable with
+// exponential backoff; a run error fails the claim retryable with
+// backoff; a commit failure fails per the same classifier without ever
+// completing, so only the commit ack moves the epoch. A grant denial —
+// any error wrapping cutovercontract.ErrGrantDenied, from the run,
+// the commit, or the complete — fails the claim terminal, as does a
+// terminally refused carrier wrapping
+// cutovercontract.ErrTerminalCarrier, and a retryable failure whose
+// granted attempt reached the attempt budget escalates to terminal.
+// No Release ever follows a fail outcome: it would reset visible_at
+// and wipe the failure telemetry the fail just recorded. Outcome
+// calls are best-effort: their errors never stop the loop. A cancelled
+// context skips outcome calls and returns, leaving the held lease to
+// plane-side expiry.
 func Loop(ctx context.Context, cfg Config, runner cutovercontract.Runner, plane cutovercontract.ClaimPlane) error {
 	if runner == nil {
 		return errors.New("worker: runner is required")
@@ -168,7 +174,11 @@ func Loop(ctx context.Context, cfg Config, runner cutovercontract.Runner, plane 
 		// burns the hold. Fail terminal before any child launch, never
 		// retryable — a re-claim returns the same grant.
 		if strings.TrimSpace(lease.SourceSystem) == "" {
-			_ = plane.FailTerminal(ctx, lease)
+			_ = plane.FailTerminal(ctx, lease, cutovercontract.FailureDetail{
+				Class:     "invalid_grant",
+				Message:   "worker: claim grant missing required source_system",
+				Operation: "claim_validation",
+			})
 			continue
 		}
 		serveOne(ctx, cfg, runner, plane, lease)
@@ -210,64 +220,36 @@ func newClaimID() string {
 // completeResultState is the only satellite result state the
 // single-call commit lane accepts. It mirrors the collector SDK
 // ResultComplete (eshu-sdk/collector/types.go: the Result.state the
-// in-tree host commits): every other state — retryable, terminal,
-// unchanged, partial, missing, or unreadable — routes to the retryable
-// claim outcome before any commit call, so the core gate never sees a
-// carrier it must refuse terminally (issue #25). This gate is never
-// widened: a non-complete result is misrouted, not wrongly gated.
+// in-tree host commits): every other state — retryable, unchanged,
+// partial, missing, or unreadable — routes to the retryable claim
+// outcome before any commit call, so the core gate never sees a
+// carrier it must refuse terminally (issue #25). The exact terminal
+// state is the one deliberate exception (issue #33): it routes to
+// FailTerminal, still before any commit call. This commit gate is
+// never widened: a non-complete result is misrouted, not wrongly
+// gated — only its fail route changed.
 const completeResultState = "complete"
 
-// maxLoggedResultState bounds the observed state text in the
-// retryable-routing failure: the value rides satellite JSON, so the
-// log line carries a rune-safe prefix, never unbounded child bytes.
+// maxLoggedResultState bounds the observed state text in a routed
+// failure: the value rides satellite JSON, so the failure cause
+// carries a rune-safe prefix, never unbounded child bytes.
 const maxLoggedResultState = 64
-
-// resultState extracts the top-level state of one collector result.
-// Anything but well-formed JSON carrying a string state reads as "",
-// which is non-complete and therefore retryable, never committed.
-func resultState(resultJSON []byte) string {
-	var envelope struct {
-		State string `json:"state"`
-	}
-	if err := json.Unmarshal(resultJSON, &envelope); err != nil {
-		return ""
-	}
-	return envelope.State
-}
-
-// nonCompleteCause reports a non-complete satellite result as an
-// ordinary retryable failure: it wraps neither the grant-denied nor
-// the terminal-carrier sentinel, so failClaim releases the hold for
-// re-claim instead of ending the claim terminally. The observed state
-// rides the log line bounded; an empty state names its absence.
-func nonCompleteCause(state string) error {
-	if state == "" {
-		return errors.New("worker: satellite result has no complete state: failing retryable without commit")
-	}
-	trimmed := state
-	if len(trimmed) > maxLoggedResultState {
-		cut := maxLoggedResultState
-		for cut > 0 && trimmed[cut]&0xC0 == 0x80 {
-			cut--
-		}
-		trimmed = trimmed[:cut] + "…"
-	}
-	return fmt.Errorf("worker: satellite result state %q is not complete: failing retryable without commit", trimmed)
-}
 
 // serveOne executes one held claim: renew the lease with a heartbeat
 // while the collector runs, route the result, then for a complete
 // result commit the verbatim bytes and complete the state-only epoch —
 // commit first, complete second, one fencing token for both. A
-// non-complete satellite result fails retryable before any commit call
-// (requeue/backoff through the claim plane): the retry either succeeds
-// later and emits complete, or exhausts to terminal through the normal
-// path. Only the {"ok":true} commit ack proceeds to Complete; every
-// commit failure fails per the existing retry classifier without ever
-// completing, so a 409-class refusal, a transport loss, or a 5xx never
-// moves the epoch — while a terminally refused carrier fails terminal
-// instead of retrying. Cancellation abandons the outcome calls; the held
-// lease expires plane-side.
+// non-complete satellite result fails before any commit call —
+// terminal for the exact terminal state, retryable with backoff for
+// every other state (failure.go owns the selection, backoff, and
+// budget rules). Only the {"ok":true} commit ack proceeds to
+// Complete; every commit failure fails per the same classifier
+// without ever completing, so a 409-class refusal, a transport loss,
+// or a 5xx never moves the epoch — while a terminally refused carrier
+// fails terminal instead of retrying. Every failure path builds an
+// explicit FailureDetail for its phase; none releases the hold after
+// failing it. Cancellation abandons the outcome calls; the held lease
+// expires plane-side.
 func serveOne(ctx context.Context, cfg Config, runner cutovercontract.Runner, plane cutovercontract.ClaimPlane, lease cutovercontract.Lease) {
 	done := make(chan struct{})
 	go heartbeatLoop(ctx, plane, lease, cfg.HeartbeatInterval, done)
@@ -277,63 +259,31 @@ func serveOne(ctx context.Context, cfg Config, runner cutovercontract.Runner, pl
 		return
 	}
 	if runErr != nil {
-		failClaim(ctx, plane, lease, runErr, cfg.Logger)
+		failClaim(ctx, cfg, plane, lease, failureFor(runErr, "collector_run", "retryable"))
 		return
 	}
-	if state := resultState(result); state != completeResultState {
-		failClaim(ctx, plane, lease, nonCompleteCause(state), cfg.Logger)
+	if parsed := parseSatelliteResult(result); parsed.State != completeResultState {
+		failClaim(ctx, cfg, plane, lease, satelliteFailure(parsed))
 		return
 	}
 	if err := plane.CommitClaimFacts(ctx, lease, result); err != nil {
 		if ctx.Err() != nil {
 			return
 		}
-		failClaim(ctx, plane, lease, err, cfg.Logger)
+		failClaim(ctx, cfg, plane, lease, failureFor(err, "commit_claim_facts", "retryable"))
 		return
 	}
 	if err := plane.Complete(ctx, lease, result); err != nil {
 		if ctx.Err() != nil {
 			return
 		}
-		failClaim(ctx, plane, lease, err, cfg.Logger)
-	}
-}
-
-// failClaim reports a failed claim: a grant denial or a terminally
-// refused carrier fails terminal, any other failure fails retryable and
-// releases the hold for re-claim. A refused carrier (e.g. the plane
-// refusing a complete-state carrier on identity grounds) can never
-// succeed on retry, so it ends in the bounded terminal state instead of
-// spinning the claim loop; transport losses and server failures keep
-// the retryable path. Non-complete satellite results never reach this
-// classifier through the commit lane: serveOne fails them retryable
-// before any commit call (issue #25).
-// The cause is logged with the claim id when the host wired a logger:
-// the plane outcome rows carry no cause text, so without this line the
-// next door refusal is as blind as the attempt/deadline/handle refusals
-// were. A nil logger stays silent.
-func failClaim(ctx context.Context, plane cutovercontract.ClaimPlane, lease cutovercontract.Lease, cause error, log *slog.Logger) {
-	outcome := "retryable"
-	if errors.Is(cause, cutovercontract.ErrGrantDenied) || errors.Is(cause, cutovercontract.ErrTerminalCarrier) {
-		outcome = "terminal"
-		_ = plane.FailTerminal(ctx, lease)
-	} else {
-		_ = plane.FailRetryable(ctx, lease)
-		_ = plane.Release(ctx, lease)
-	}
-	if log != nil {
-		log.Error("claim failed",
-			"event_name", "runtime.claim.failed",
-			"claim_id", lease.ClaimID,
-			"outcome", outcome,
-			"error", cause,
-		)
+		failClaim(ctx, cfg, plane, lease, failureFor(err, "complete_claim", "retryable"))
 	}
 }
 
 // heartbeatLoop renews the held lease until done closes or ctx ends. A
 // failed beat is best-effort: staleness surfaces at Complete, where the
-// outcome partition retries or releases the claim.
+// outcome partition fails the claim retryable or terminal.
 func heartbeatLoop(ctx context.Context, plane cutovercontract.ClaimPlane, lease cutovercontract.Lease, interval time.Duration, done <-chan struct{}) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()

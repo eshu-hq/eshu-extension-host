@@ -83,14 +83,16 @@ func TestLoopRequiresConfigHandle(t *testing.T) {
 }
 
 // TestFailClaimLogsCause proves a failed claim leaves the cause in
-// the host log: the plane outcome rows carry no cause text, so this
-// line is the only record of why the door turned a commit away.
+// the host log: the plane outcome rows carry bounded failure text,
+// and this line keeps the full local cause for the operator.
 func TestFailClaimLogsCause(t *testing.T) {
 	var buf bytes.Buffer
-	log := slog.New(slog.NewTextHandler(&buf, nil))
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewTextHandler(&buf, nil))
 	plane := &fakePlane{}
 	cause := errors.New("commit claim facts: result state exploded")
-	failClaim(context.Background(), plane, cutovercontract.Lease{ClaimID: "c9"}, cause, log)
+	failClaim(context.Background(), cfg, plane, cutovercontract.Lease{ClaimID: "c9"},
+		failureFor(cause, "commit_claim_facts", "retryable"))
 	line := buf.String()
 	if !strings.Contains(line, "exploded") || !strings.Contains(line, "c9") {
 		t.Errorf("failClaim log = %q, want the cause text and the claim id", line)
@@ -98,19 +100,14 @@ func TestFailClaimLogsCause(t *testing.T) {
 }
 
 // TestFailClaimNilLoggerStaysSilent proves an unwired logger never
-// breaks outcome reporting: the plane calls still land.
+// breaks outcome reporting: the fail call still lands, with no
+// trailing Release.
 func TestFailClaimNilLoggerStaysSilent(t *testing.T) {
 	plane := &fakePlane{}
-	failClaim(context.Background(), plane, cutovercontract.Lease{ClaimID: "c9"}, errors.New("boom"), nil)
-	for _, want := range []string{"FailRetryable", "Release"} {
-		found := false
-		for _, op := range plane.ops() {
-			if op == want {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("plane ops = %v, want %s recorded", plane.ops(), want)
-		}
+	failClaim(context.Background(), testConfig(), plane, cutovercontract.Lease{ClaimID: "c9"},
+		failureFor(errors.New("boom"), "collector_run", "retryable"))
+	ops := plane.ops()
+	if len(ops) != 1 || ops[0] != "FailRetryable" {
+		t.Errorf("plane ops = %v, want exactly [FailRetryable]", ops)
 	}
 }

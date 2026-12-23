@@ -3,7 +3,10 @@
 
 // Lifecycle mutations: heartbeat renews the held epoch; complete,
 // release, and the two fail outcomes move it. Complete stays
-// state-only: facts commit through the commit lane first.
+// state-only: facts commit through the commit lane first. Only the
+// fail outcomes stamp failure telemetry onto the mutation; every
+// other mutation leaves those fields zero and stays byte-identical
+// on the wire.
 package claimplane
 
 import (
@@ -12,13 +15,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
 )
 
 // Heartbeat renews the lease on a held claim epoch.
 func (c *Client) Heartbeat(ctx context.Context, lease cutovercontract.Lease) error {
-	return c.mutate(ctx, "HeartbeatClaim", pathHeartbeatClaim, lease)
+	return c.mutate(ctx, "HeartbeatClaim", pathHeartbeatClaim, lease, nil)
 }
 
 // Complete finishes a held claim after its generation committed. The
@@ -33,31 +37,62 @@ func (c *Client) Complete(ctx context.Context, lease cutovercontract.Lease, resu
 	if !json.Valid(resultJSON) {
 		return errors.New("claimplane CompleteClaim: result must be valid JSON")
 	}
-	return c.mutate(ctx, "CompleteClaim", pathCompleteClaim, lease)
+	return c.mutate(ctx, "CompleteClaim", pathCompleteClaim, lease, nil)
 }
 
-// Release returns a held claim unworked.
+// Release returns a held claim unworked. It stays on the seam for spec
+// parity; the worker never calls it after a fail outcome (a Release
+// after FailRetryable would reset visible_at and wipe the recorded
+// failure telemetry — lease expiry is the safe fallback there).
 func (c *Client) Release(ctx context.Context, lease cutovercontract.Lease) error {
-	return c.mutate(ctx, "ReleaseClaim", pathReleaseClaim, lease)
+	return c.mutate(ctx, "ReleaseClaim", pathReleaseClaim, lease, nil)
 }
 
-// FailRetryable records a retryable claim failure.
-func (c *Client) FailRetryable(ctx context.Context, lease cutovercontract.Lease) error {
-	return c.mutate(ctx, "FailClaimRetryable", pathFailClaimRetryable, lease)
+// FailRetryable records a retryable claim failure with its bounded
+// telemetry. The detail is sanitized field by field (see failure.go):
+// an unsafe class falls back to "retryable", an empty message to a
+// bounded diagnostic, and VisibleAt is floored above observed_at and
+// capped an hour past it. FailureTerminal stays false, which omits
+// the key on the wire via omitempty, matching workflowv1.
+func (c *Client) FailRetryable(ctx context.Context, lease cutovercontract.Lease, detail cutovercontract.FailureDetail) error {
+	return c.mutate(ctx, "FailClaimRetryable", pathFailClaimRetryable, lease,
+		func(observedAt time.Time, req *cutovercontract.ClaimMutation) {
+			req.FailureClass = sanitizeFailureClass(detail.Class, "retryable")
+			req.FailureMessage = boundFailureMessage(detail.Message, "claim failed retryable without caller message")
+			req.FailureOperation = sanitizeFailureOperation(detail.Operation)
+			req.FailureStatusCode = clampFailureStatusCode(detail.StatusCode)
+			req.FailureTerminal = false
+			req.VisibleAt = retryVisibleAt(observedAt, detail.VisibleAt)
+		})
 }
 
-// FailTerminal records a terminal claim failure.
-func (c *Client) FailTerminal(ctx context.Context, lease cutovercontract.Lease) error {
-	return c.mutate(ctx, "FailClaimTerminal", pathFailClaimTerminal, lease)
+// FailTerminal records a terminal claim failure with its bounded
+// telemetry: an unsafe class falls back to "terminal", FailureTerminal
+// is true, and VisibleAt stays zero — a terminal row never becomes
+// visible again.
+func (c *Client) FailTerminal(ctx context.Context, lease cutovercontract.Lease, detail cutovercontract.FailureDetail) error {
+	return c.mutate(ctx, "FailClaimTerminal", pathFailClaimTerminal, lease,
+		func(_ time.Time, req *cutovercontract.ClaimMutation) {
+			req.FailureClass = sanitizeFailureClass(detail.Class, "terminal")
+			req.FailureMessage = boundFailureMessage(detail.Message, "claim failed terminal without caller message")
+			req.FailureOperation = sanitizeFailureOperation(detail.Operation)
+			req.FailureStatusCode = clampFailureStatusCode(detail.StatusCode)
+			req.FailureTerminal = true
+		})
 }
 
 // mutate sends one fenced lifecycle mutation: the spec ClaimMutation
 // epoch (work_item_id, claim_id, fencing_token, owner_id, observed_at,
-// lease_duration_ns). An epoch without a fencing token can never move
-// the plane, so it fails closed before any byte touches the wire. A 2xx
-// counts as success only when the body is exactly the {"ok":true}
-// acknowledgement.
-func (c *Client) mutate(ctx context.Context, op, path string, lease cutovercontract.Lease) error {
+// lease_duration_ns). stamp, when non-nil, fills the outcome-specific
+// fields against the one observed_at this call stamps (the fail
+// outcomes' telemetry); a nil stamp sends the bare epoch. An epoch
+// without a fencing token can never move the plane, so it fails closed
+// before any byte touches the wire. A 2xx counts as success only when
+// the body is exactly the {"ok":true} acknowledgement.
+func (c *Client) mutate(
+	ctx context.Context, op, path string, lease cutovercontract.Lease,
+	stamp func(observedAt time.Time, req *cutovercontract.ClaimMutation),
+) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("claimplane %s: %w", op, err)
 	}
@@ -70,13 +105,17 @@ func (c *Client) mutate(ctx context.Context, op, path string, lease cutovercontr
 	if err := c.checkGrant(ctx); err != nil {
 		return err
 	}
+	observedAt := c.clock().UTC()
 	req := cutovercontract.ClaimMutation{
 		WorkItemID:    lease.LeaseID,
 		ClaimID:       lease.ClaimID,
 		FencingToken:  lease.FencingToken,
 		OwnerID:       c.prodID,
-		ObservedAt:    c.clock().UTC(),
+		ObservedAt:    observedAt,
 		LeaseDuration: c.leaseDuration,
+	}
+	if stamp != nil {
+		stamp(observedAt, &req)
 	}
 	status, envelope, body, err := c.roundTrip(ctx, op, path, req)
 	if err != nil {

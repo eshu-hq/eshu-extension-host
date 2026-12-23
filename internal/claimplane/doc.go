@@ -58,7 +58,20 @@
 //	                   mutation request {work_item_id, claim_id,
 //	                   fencing_token, owner_id, observed_at,
 //	                   lease_duration_ns} — the spec ClaimMutation
-//	                   (eshu-workflow@v0.2.0 workflowv1/claim.go:42)
+//	                   (eshu-workflow@v0.2.0 workflowv1/claim.go:42).
+//	                   The two fail outcomes additionally stamp the
+//	                   spec failure telemetry {failure_class,
+//	                   failure_message, failure_operation,
+//	                   failure_status_code, failure_terminal,
+//	                   visible_at} from the caller's FailureDetail,
+//	                   sanitized and bounded in failure.go (unsafe
+//	                   classes fall back per route, messages cap at
+//	                   512 runes without control characters, and a
+//	                   retryable visible_at floors above observed_at
+//	                   and caps an hour past it; failure_terminal
+//	                   false omits on retryable fails). Every other
+//	                   mutation leaves those fields zero and stays
+//	                   byte-identical to the pre-telemetry wire.
 //	                   mutation response is exactly {"ok":true} (strict decode,
 //	                   unknown fields and trailing data fail closed).
 //	Failures carry {"code","message","retry_after_seconds"}; the code
@@ -82,9 +95,10 @@
 // Seam conformance: the Client implements cutovercontract.ClaimPlane
 // exactly (a compile assertion in client.go, not a structural echo):
 // ClaimNext takes the spec-shaped ClaimRequest and returns the seam
-// Lease; Heartbeat/CommitClaimFacts/Complete/Release/FailRetryable/
-// FailTerminal take the seam Lease, and every mutation sends the spec
-// fenced epoch: LeaseID holds the granted work item id and the fencing
+// Lease; Heartbeat/CommitClaimFacts/Complete/Release take the seam
+// Lease and FailRetryable/FailTerminal take the Lease plus the seam
+// FailureDetail, and every mutation sends the spec fenced epoch:
+// LeaseID holds the granted work item id and the fencing
 // token plus planned identity ride the Lease from the grant. The
 // claimplane package imports cutovercontract directly; the
 // whole-module boundary test (cmd/extension-host) carves this module

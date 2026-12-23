@@ -295,6 +295,7 @@ func (c *Client) ClaimNext(ctx context.Context, req cutovercontract.ClaimRequest
 			Code:       CodePaced,
 			Message:    boundMessage(envelope.Message),
 			RetryAfter: retry,
+			StatusCode: status,
 		}
 	case status < 200 || status > 299:
 		return cutovercontract.Lease{}, false, c.callError("ClaimNext", status, envelope)
@@ -456,7 +457,7 @@ func (c *Client) callError(op string, status int, envelope errorEnvelope) error 
 			message = fmt.Sprintf("unexpected status %d", status)
 		}
 	}
-	callErr := &CallError{Op: op, Code: code, Message: boundMessage(message)}
+	callErr := &CallError{Op: op, Code: code, Message: boundMessage(message), StatusCode: status}
 	if envelope.RetryAfterSeconds > 0 {
 		callErr.RetryAfter = time.Duration(envelope.RetryAfterSeconds) * time.Second
 	}

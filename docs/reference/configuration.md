@@ -46,6 +46,7 @@ which is rather the point of dark mode.
 | `ESHU_WORKFLOW_CLAIM_PLANE_URL` | Yes, when enabled | Claim plane base URL (`http` or `https`) |
 | `ESHU_COMPONENT_COLLECTOR_POLL_INTERVAL` | No, default `1s` | Wait between empty polls |
 | `ESHU_COMPONENT_COLLECTOR_CLAIM_LEASE_TTL` | No, default `60s` | Requested lease length. Heartbeat is one third of it |
+| `ESHU_COMPONENT_COLLECTOR_CLAIM_MAX_ATTEMPTS` | No, default `10` | Attempt budget: a retryable failure at this attempt goes terminal instead of requeueing |
 
 A few of these deserve a sentence each:
 

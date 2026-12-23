@@ -160,6 +160,15 @@ func TestLoopTerminalOnBlankSourceSystem(t *testing.T) {
 	if len(ops) == 0 || ops[0] != "FailTerminal" {
 		t.Errorf("ops after claim = %v, want FailTerminal first", ops)
 	}
+	fails := plane.failCalls("FailTerminal")
+	wantDetail := cutovercontract.FailureDetail{
+		Class:     "invalid_grant",
+		Message:   "worker: claim grant missing required source_system",
+		Operation: "claim_validation",
+	}
+	if len(fails) != 1 || fails[0].detail != wantDetail {
+		t.Errorf("FailTerminal detail = %+v, want the explicit invalid_grant detail", fails)
+	}
 	runner.mu.Lock()
 	defer runner.mu.Unlock()
 	if len(runner.contracts) != 0 {
