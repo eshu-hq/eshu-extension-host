@@ -18,7 +18,12 @@ If it's enabled and still quiet:
   carrier (a 4xx code invalid refusal, e.g. a complete-state
   carrier refused on identity grounds); a 5xx stays retryable.
   A non-complete result state never reaches the commit call:
-  it fails the claim as retryable first.
+  the terminal state fails the claim terminal, every other
+  state fails it retryable with backoff. A claim that keeps
+  failing goes quiet for longer each attempt (up to an hour)
+  and turns terminal once its attempt budget (10 by default,
+  `ESHU_COMPONENT_COLLECTOR_CLAIM_MAX_ATTEMPTS`) is spent; the
+  recorded failure class and message on the claim say why.
 - Claims not matching? The kind and instance id have to
   match what the claim plane is offering. The instance id
   comes from `ESHU_COMPONENT_COLLECTOR_INSTANCE_ID` and

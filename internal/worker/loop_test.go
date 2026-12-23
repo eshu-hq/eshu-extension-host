@@ -26,16 +26,20 @@ type planeCall struct {
 	op     string
 	lease  cutovercontract.Lease
 	result []byte
+	detail cutovercontract.FailureDetail
 	req    cutovercontract.ClaimRequest
 }
 
 type fakePlane struct {
-	mu          sync.Mutex
-	answers     []claimAnswer
-	calls       []planeCall
-	completeErr error
-	commitErr   error
-	heartbeats  int
+	mu           sync.Mutex
+	answers      []claimAnswer
+	calls        []planeCall
+	completeErr  error
+	commitErr    error
+	failRetryErr error
+	failTermErr  error
+	heartbeats   int
+	releaseCalls int
 }
 
 func (f *fakePlane) ClaimNext(_ context.Context, req cutovercontract.ClaimRequest) (cutovercontract.Lease, bool, error) {
@@ -76,21 +80,41 @@ func (f *fakePlane) Release(_ context.Context, lease cutovercontract.Lease) erro
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, planeCall{op: "Release", lease: lease})
+	f.releaseCalls++
 	return nil
 }
 
-func (f *fakePlane) FailRetryable(_ context.Context, lease cutovercontract.Lease) error {
+func (f *fakePlane) FailRetryable(_ context.Context, lease cutovercontract.Lease, detail cutovercontract.FailureDetail) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, planeCall{op: "FailRetryable", lease: lease})
-	return nil
+	f.calls = append(f.calls, planeCall{op: "FailRetryable", lease: lease, detail: detail})
+	return f.failRetryErr
 }
 
-func (f *fakePlane) FailTerminal(_ context.Context, lease cutovercontract.Lease) error {
+func (f *fakePlane) FailTerminal(_ context.Context, lease cutovercontract.Lease, detail cutovercontract.FailureDetail) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, planeCall{op: "FailTerminal", lease: lease})
-	return nil
+	f.calls = append(f.calls, planeCall{op: "FailTerminal", lease: lease, detail: detail})
+	return f.failTermErr
+}
+
+// failCalls returns the recorded calls for one fail op, details intact.
+func (f *fakePlane) failCalls(op string) []planeCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []planeCall
+	for _, c := range f.calls {
+		if c.op == op {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (f *fakePlane) releases() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.releaseCalls
 }
 
 func (f *fakePlane) ops() []string {
@@ -122,6 +146,10 @@ func (f *fakeRunner) RunCollector(ctx context.Context, contract []byte) ([]byte,
 	return f.run(ctx, contract)
 }
 
+// testNow is the frozen worker clock every VisibleAt assertion reads
+// against.
+var testNow = time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+
 func testConfig() Config {
 	return Config{
 		ProducerID:          "test-producer",
@@ -134,6 +162,11 @@ func testConfig() Config {
 		PollInterval:        time.Millisecond,
 		LeaseTTL:            60 * time.Second,
 		HeartbeatInterval:   5 * time.Millisecond,
+		// The shared test lease carries attempt 41 for the child-echo
+		// tests; a budget above it keeps the classifier tests on the
+		// retryable route. Budget-boundary tests set their own.
+		MaxAttempts: 100,
+		Clock:       func() time.Time { return testNow },
 	}
 }
 
@@ -312,18 +345,6 @@ func TestLoopCompletesClaim(t *testing.T) {
 	}
 }
 
-func TestLoopRetryableAndReleaseOnRunError(t *testing.T) {
-	runner := &fakeRunner{run: func(context.Context, []byte) ([]byte, error) { return nil, errors.New("child blew up") }}
-	plane := &fakePlane{answers: []claimAnswer{{lease: testLease(), found: true}}}
-	if err := runLoop(t, testConfig(), runner, plane, 2*time.Second); err != nil {
-		t.Fatalf("Loop: %v", err)
-	}
-	ops := opsAfterClaim(plane.ops())
-	if len(ops) < 2 || ops[0] != "FailRetryable" || ops[1] != "Release" {
-		t.Errorf("ops after claim = %v, want [FailRetryable Release]", ops)
-	}
-}
-
 func TestLoopTerminalOnRunGrantDeny(t *testing.T) {
 	denied := fmt.Errorf("admission: %w", cutovercontract.ErrGrantDenied)
 	runner := &fakeRunner{run: func(context.Context, []byte) ([]byte, error) { return nil, denied }}
@@ -354,21 +375,6 @@ func TestLoopTerminalOnCompleteGrantDeny(t *testing.T) {
 	ops := opsAfterClaim(plane.ops())
 	if len(ops) < 3 || ops[0] != "CommitClaimFacts" || ops[1] != "Complete" || ops[2] != "FailTerminal" {
 		t.Errorf("ops after claim = %v, want [CommitClaimFacts Complete FailTerminal]", ops)
-	}
-}
-
-func TestLoopRetryableAndReleaseOnCompleteError(t *testing.T) {
-	runner := &fakeRunner{run: func(context.Context, []byte) ([]byte, error) { return completeResult(), nil }}
-	plane := &fakePlane{
-		answers:     []claimAnswer{{lease: testLease(), found: true}},
-		completeErr: errors.New("plane transport blew up"),
-	}
-	if err := runLoop(t, testConfig(), runner, plane, 2*time.Second); err != nil {
-		t.Fatalf("Loop: %v", err)
-	}
-	ops := opsAfterClaim(plane.ops())
-	if len(ops) < 4 || ops[0] != "CommitClaimFacts" || ops[1] != "Complete" || ops[2] != "FailRetryable" || ops[3] != "Release" {
-		t.Errorf("ops after claim = %v, want [CommitClaimFacts Complete FailRetryable Release]", ops)
 	}
 }
 

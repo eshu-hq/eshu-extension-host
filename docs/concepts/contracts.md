@@ -30,17 +30,25 @@ and the one-claim sequence, with captions and text versions.
    claim. Child stderr is discarded.
 5. When the result state is complete, commit the result bytes
    unchanged, then complete the claim. Any other result state
-   fails the claim as retryable (FailRetryable plus Release)
-   before any commit call. If the run or commit fails, the claim
-   is failed as retryable, or terminal when the error says the
-   producer grant was denied or the plane terminally refused the
-   result carrier (a 4xx code invalid refusal, e.g. a
-   complete-state carrier refused on identity grounds; a 5xx
-   stays retryable). A
-   producer grant is Eshu's permission
-   record saying a named producer may emit a named fact kind.
-   In dry-run mode the host logs byte count and hash and
-   commits nothing.
+   fails the claim before any commit call: the exact terminal
+   state fails terminal (the collector's own verdict), and any
+   other state fails retryable. A retryable failure records why
+   it failed (class, bounded message, operation, provider
+   status) and when the claim may be tried again: visibility
+   backs off exponentially per attempt (1s, 2s, 4s, …, capped
+   at an hour), honoring a larger retry hint from the result,
+   and once the attempt budget (10 by default) is spent the
+   next failure goes terminal instead. No release follows a
+   fail: releasing would make the claim visible again right
+   away and erase the failure record. If the run or commit
+   fails, the claim is failed the same way — terminal when the
+   error says the producer grant was denied or the plane
+   terminally refused the result carrier (a 4xx code invalid
+   refusal, e.g. a complete-state carrier refused on identity
+   grounds; a 5xx stays retryable). A producer grant is Eshu's
+   permission record saying a named producer may emit a named
+   fact kind. In dry-run mode the host logs byte count and hash
+   and commits nothing.
 
 Data in is claims from the claim plane. Data out is the
 collector's result bytes, committed exactly as they arrived,

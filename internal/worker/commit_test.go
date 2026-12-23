@@ -89,7 +89,7 @@ func TestLoopCommitsBeforeCompleting(t *testing.T) {
 
 func TestLoopAckGatesComplete(t *testing.T) {
 	// A failed commit never completes: the existing retry classifier
-	// absorbs the failure (retryable + release here) with no Complete.
+	// absorbs the failure (retryable, no release) with no Complete.
 	runner := &fakeRunner{run: func(context.Context, []byte) ([]byte, error) { return completeResult(), nil }}
 	plane := &fakePlane{
 		answers:   []claimAnswer{{lease: fencedLease(), found: true}},
@@ -99,13 +99,17 @@ func TestLoopAckGatesComplete(t *testing.T) {
 		t.Fatalf("Loop: %v", err)
 	}
 	ops := opsAfterClaim(plane.ops())
-	if len(ops) < 3 || ops[0] != "CommitClaimFacts" || ops[1] != "FailRetryable" || ops[2] != "Release" {
-		t.Errorf("ops after claim = %v, want [CommitClaimFacts FailRetryable Release]", ops)
+	if len(ops) < 2 || ops[0] != "CommitClaimFacts" || ops[1] != "FailRetryable" {
+		t.Errorf("ops after claim = %v, want [CommitClaimFacts FailRetryable]", ops)
 	}
 	for _, op := range ops {
-		if op == "Complete" || op == "FailTerminal" {
+		if op == "Complete" || op == "FailTerminal" || op == "Release" {
 			t.Errorf("ops after claim = %v, want no %q on a failed commit", ops, op)
 		}
+	}
+	fails := plane.failCalls("FailRetryable")
+	if len(fails) != 1 || fails[0].detail.Operation != "commit_claim_facts" {
+		t.Errorf("FailRetryable detail = %+v, want operation commit_claim_facts", fails)
 	}
 }
 
@@ -132,8 +136,11 @@ func TestLoopNoCompleteOnCommitConflict(t *testing.T) {
 			t.Fatalf("ops after claim = %v, want no Complete on a 409 commit", ops)
 		}
 	}
-	if len(ops) < 3 || ops[1] != "FailRetryable" || ops[2] != "Release" {
-		t.Errorf("ops after claim = %v, want [CommitClaimFacts FailRetryable Release]", ops)
+	if len(ops) < 2 || ops[1] != "FailRetryable" {
+		t.Errorf("ops after claim = %v, want [CommitClaimFacts FailRetryable]", ops)
+	}
+	if got := plane.releases(); got != 0 {
+		t.Errorf("Release calls = %d, want 0 after a fail outcome", got)
 	}
 }
 
@@ -170,26 +177,40 @@ func TestLoopTerminalOnTerminalCarrierRefusal(t *testing.T) {
 }
 
 func TestLoopRetryableOnCommitServerError(t *testing.T) {
-	// A 5xx the plane did not judge invalid stays retryable + released:
-	// the wire failed, not the carrier.
+	// A 5xx the plane did not judge invalid stays retryable with
+	// backoff and no release: the wire failed, not the carrier. The
+	// preserved HTTP status rides the failure detail.
 	runner := &fakeRunner{run: func(context.Context, []byte) ([]byte, error) { return completeResult(), nil }}
 	plane := &fakePlane{
 		answers: []claimAnswer{{lease: fencedLease(), found: true}},
 		commitErr: &claimplane.CallError{
 			Op: "CommitClaimFacts", Code: claimplane.CodeUnexpectedStatus, Message: "boom",
+			StatusCode: 503, RetryAfter: 7 * time.Second,
 		},
 	}
 	if err := runLoop(t, testConfig(), runner, plane, testClaimTimeout); err != nil {
 		t.Fatalf("Loop: %v", err)
 	}
 	ops := opsAfterClaim(plane.ops())
-	if len(ops) < 3 || ops[0] != "CommitClaimFacts" || ops[1] != "FailRetryable" || ops[2] != "Release" {
-		t.Errorf("ops after claim = %v, want [CommitClaimFacts FailRetryable Release]", ops)
+	if len(ops) < 2 || ops[0] != "CommitClaimFacts" || ops[1] != "FailRetryable" {
+		t.Errorf("ops after claim = %v, want [CommitClaimFacts FailRetryable]", ops)
 	}
 	for _, op := range ops {
-		if op == "Complete" || op == "FailTerminal" {
+		if op == "Complete" || op == "FailTerminal" || op == "Release" {
 			t.Errorf("ops after claim = %v, want no %q on a server failure", ops, op)
 		}
+	}
+	fails := plane.failCalls("FailRetryable")
+	if len(fails) != 1 {
+		t.Fatalf("FailRetryable calls = %d, want 1", len(fails))
+	}
+	if got := fails[0].detail.StatusCode; got != 503 {
+		t.Errorf("detail StatusCode = %d, want the extracted 503", got)
+	}
+	// fencedLease carries attempt 0, so the 1s base backoff yields to
+	// the cause's 7s retry hint.
+	if want := testNow.Add(7 * time.Second); !fails[0].detail.VisibleAt.Equal(want) {
+		t.Errorf("detail VisibleAt = %v, want %v", fails[0].detail.VisibleAt, want)
 	}
 }
 

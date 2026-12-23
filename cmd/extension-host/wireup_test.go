@@ -90,6 +90,7 @@ type recordingCommitter struct {
 	retried   int
 	terminal  int
 	results   [][]byte
+	details   []cutovercontract.FailureDetail
 }
 
 func (f *recordingCommitter) CommitClaimFacts(_ context.Context, _ cutovercontract.Lease, result []byte) error {
@@ -108,17 +109,19 @@ func (f *recordingCommitter) Complete(_ context.Context, _ cutovercontract.Lease
 	return nil
 }
 
-func (f *recordingCommitter) FailRetryable(_ context.Context, _ cutovercontract.Lease) error {
+func (f *recordingCommitter) FailRetryable(_ context.Context, _ cutovercontract.Lease, detail cutovercontract.FailureDetail) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.retried++
+	f.details = append(f.details, detail)
 	return nil
 }
 
-func (f *recordingCommitter) FailTerminal(_ context.Context, _ cutovercontract.Lease) error {
+func (f *recordingCommitter) FailTerminal(_ context.Context, _ cutovercontract.Lease, detail cutovercontract.FailureDetail) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.terminal++
+	f.details = append(f.details, detail)
 	return nil
 }
 
@@ -165,15 +168,20 @@ func TestCompareSinkNeverCallsComplete(t *testing.T) {
 		!strings.Contains(got, hex.EncodeToString(sum[:])) {
 		t.Fatalf("sink log %q lacks result byte count %d or sha256", got, len(result))
 	}
-	if err := sink.FailRetryable(context.Background(), lease); err != nil {
+	retryDetail := cutovercontract.FailureDetail{Class: "rate_limited", Message: "slow down", Operation: "collector_run", StatusCode: 429}
+	termDetail := cutovercontract.FailureDetail{Class: "auth_denied", Message: "refused", Operation: "collector_run"}
+	if err := sink.FailRetryable(context.Background(), lease, retryDetail); err != nil {
 		t.Fatalf("sink.FailRetryable error = %v", err)
 	}
-	if err := sink.FailTerminal(context.Background(), lease); err != nil {
+	if err := sink.FailTerminal(context.Background(), lease, termDetail); err != nil {
 		t.Fatalf("sink.FailTerminal error = %v", err)
 	}
 	if downstream.retried != 1 || downstream.terminal != 1 {
 		t.Fatalf("fail-path delegation = retryable %d terminal %d, want 1/1 (only Complete is shadowed)",
 			downstream.retried, downstream.terminal)
+	}
+	if len(downstream.details) != 2 || downstream.details[0] != retryDetail || downstream.details[1] != termDetail {
+		t.Fatalf("forwarded details = %+v, want both failure details intact", downstream.details)
 	}
 }
 

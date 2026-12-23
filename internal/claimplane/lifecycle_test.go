@@ -45,10 +45,11 @@ func TestLifecycleRoundTrip(t *testing.T) {
 	if err := c.Release(ctx, lease); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
-	if err := c.FailRetryable(ctx, lease); err != nil {
+	detail := cutovercontract.FailureDetail{Class: "retryable", Message: "boom", Operation: "collector_run"}
+	if err := c.FailRetryable(ctx, lease, detail); err != nil {
 		t.Fatalf("FailRetryable: %v", err)
 	}
-	if err := c.FailTerminal(ctx, lease); err != nil {
+	if err := c.FailTerminal(ctx, lease, detail); err != nil {
 		t.Fatalf("FailTerminal: %v", err)
 	}
 	stub.mu.Lock()
@@ -222,10 +223,11 @@ func TestMutateSendsSpecClaimMutation(t *testing.T) {
 	if err := c.Release(ctx, lease); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
-	if err := c.FailRetryable(ctx, lease); err != nil {
+	detail := cutovercontract.FailureDetail{Class: "retryable", Message: "boom", Operation: "collector_run"}
+	if err := c.FailRetryable(ctx, lease, detail); err != nil {
 		t.Fatalf("FailRetryable: %v", err)
 	}
-	if err := c.FailTerminal(ctx, lease); err != nil {
+	if err := c.FailTerminal(ctx, lease, detail); err != nil {
 		t.Fatalf("FailTerminal: %v", err)
 	}
 
@@ -330,5 +332,12 @@ func TestErrorPredicates(t *testing.T) {
 	}
 	if !strings.Contains((&CallError{Op: "o", Code: "c", Message: "m"}).Error(), "o c: m") {
 		t.Fatal("CallError.Error shape wrong")
+	}
+	carried := &CallError{Op: "o", Code: "c", StatusCode: 503, RetryAfter: 3 * time.Second}
+	if carried.FailureStatusCode() != 503 || carried.RetryAfterDelay() != 3*time.Second {
+		t.Fatalf("carried telemetry = %d/%v, want 503/3s", carried.FailureStatusCode(), carried.RetryAfterDelay())
+	}
+	if got := (&CallError{StatusCode: 9999}).FailureStatusCode(); got != 0 {
+		t.Fatalf("out-of-range status = %d, want 0", got)
 	}
 }

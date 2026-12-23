@@ -69,16 +69,31 @@ const maxErrorMessage = 512
 
 // CallError is one failed protocol call. Code is the stable contract;
 // Message is bounded operator detail that never carries credentials.
+// StatusCode preserves the HTTP status the plane answered with (0 when
+// no response arrived), so the worker can record it as bounded failure
+// telemetry on the resulting fail outcome.
 type CallError struct {
 	Op         string
 	Code       string
 	Message    string
 	RetryAfter time.Duration
+	StatusCode int
 }
 
 func (e *CallError) Error() string {
 	return fmt.Sprintf("%s %s: %s", e.Op, e.Code, e.Message)
 }
+
+// FailureStatusCode returns the preserved HTTP status for structural
+// extraction by the worker (an interface match, so the worker never
+// imports this package for it). Out-of-range values read as 0.
+func (e *CallError) FailureStatusCode() int {
+	return clampFailureStatusCode(e.StatusCode)
+}
+
+// RetryAfterDelay returns the server-requested retry delay for the
+// same structural extraction.
+func (e *CallError) RetryAfterDelay() time.Duration { return e.RetryAfter }
 
 // Stale reports a 409-class conflict: the held epoch is no longer honored.
 // The caller must re-claim, never retry the same mutation.

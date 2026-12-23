@@ -294,9 +294,11 @@ func TestSpecGoldenClaimMutationTags(t *testing.T) {
 	// work_item_id, claim_id, fencing_token, owner_id, observed_at,
 	// lease_duration_ns. The pre-conformance host-seam names
 	// (producer_id, lease_id, result_json) have no spec slot — the live
-	// plane strict-decodes mutations, so they must not appear here. The
-	// spec Complete carries no result: facts commit through
-	// CommitClaimFacts first.
+	// plane strict-decodes mutations, so they must not appear here.
+	// A zero-detail mutation (every non-fail outcome) carries none of
+	// the spec failure fields either: failure_test.go pins those on
+	// the fail routes. The spec Complete carries no result: facts
+	// commit through CommitClaimFacts first.
 	now := time.Date(2026, 11, 8, 1, 0, 0, 0, time.UTC)
 	out := cutovercontract.ClaimMutation{
 		WorkItemID: "w", ClaimID: "c", FencingToken: 7,

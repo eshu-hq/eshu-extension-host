@@ -231,6 +231,60 @@ func TestConfigFromEnvAcceptsLocalHTTPPlane(t *testing.T) {
 	}
 }
 
+func TestConfigFromEnvMaxAttemptsDefaultAndOverride(t *testing.T) {
+	cfg, err := ConfigFromEnv(testEnv(requiredEnv(t)))
+	if err != nil {
+		t.Fatalf("ConfigFromEnv: %v", err)
+	}
+	if cfg.MaxAttempts != 0 {
+		t.Errorf("MaxAttempts = %d, want 0 (unset selects the default at use)", cfg.MaxAttempts)
+	}
+	if DefaultClaimMaxAttempts != 10 {
+		t.Errorf("DefaultClaimMaxAttempts = %d, want 10 (in-tree parity)", DefaultClaimMaxAttempts)
+	}
+	if got := cfg.maxAttempts(); got != DefaultClaimMaxAttempts {
+		t.Errorf("maxAttempts() = %d, want DefaultClaimMaxAttempts", got)
+	}
+	values := requiredEnv(t)
+	values["ESHU_COMPONENT_COLLECTOR_CLAIM_MAX_ATTEMPTS"] = "4"
+	cfg, err = ConfigFromEnv(testEnv(values))
+	if err != nil {
+		t.Fatalf("ConfigFromEnv: %v", err)
+	}
+	if cfg.MaxAttempts != 4 || cfg.maxAttempts() != 4 {
+		t.Errorf("MaxAttempts = %d, want the parsed 4", cfg.MaxAttempts)
+	}
+}
+
+func TestConfigFromEnvRejectsBadMaxAttempts(t *testing.T) {
+	for _, raw := range []string{"0", "-2", "soon", "1.5"} {
+		values := requiredEnv(t)
+		values["ESHU_COMPONENT_COLLECTOR_CLAIM_MAX_ATTEMPTS"] = raw
+		_, err := ConfigFromEnv(testEnv(values))
+		if err == nil {
+			t.Errorf("max attempts %q: got nil error, want fail-closed", raw)
+			continue
+		}
+		if !strings.Contains(err.Error(), "ESHU_COMPONENT_COLLECTOR_CLAIM_MAX_ATTEMPTS") {
+			t.Errorf("error %q does not name the variable", err)
+		}
+		if strings.Contains(err.Error(), raw) && raw == "soon" {
+			t.Errorf("error %q leaks the configured value", err)
+		}
+	}
+}
+
+func TestConfigClockDefaultAndOverride(t *testing.T) {
+	var bare Config
+	if got := bare.now(); time.Since(got) > time.Minute || got.Location() != time.UTC {
+		t.Errorf("default now = %v, want the UTC wall clock", got)
+	}
+	frozen := Config{Clock: func() time.Time { return testNow }}
+	if got := frozen.now(); !got.Equal(testNow) {
+		t.Errorf("configured now = %v, want the frozen test clock", got)
+	}
+}
+
 func TestConfigFromEnvRejectsBadURL(t *testing.T) {
 	for _, raw := range []string{
 		"ftp://plane.internal",

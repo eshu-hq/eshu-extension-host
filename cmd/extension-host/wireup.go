@@ -81,8 +81,8 @@ func newClaimPlaneClient(wcfg worker.Config) (*claimplane.Client, error) {
 type Committer interface {
 	CommitClaimFacts(ctx context.Context, lease cutovercontract.Lease, resultJSON []byte) error
 	Complete(ctx context.Context, lease cutovercontract.Lease, resultJSON []byte) error
-	FailRetryable(ctx context.Context, lease cutovercontract.Lease) error
-	FailTerminal(ctx context.Context, lease cutovercontract.Lease) error
+	FailRetryable(ctx context.Context, lease cutovercontract.Lease, detail cutovercontract.FailureDetail) error
+	FailTerminal(ctx context.Context, lease cutovercontract.Lease, detail cutovercontract.FailureDetail) error
 }
 
 // The real client is the production committer: dry-run off commits.
@@ -108,20 +108,21 @@ func (p commitRoutedPlane) Complete(ctx context.Context, lease cutovercontract.L
 	return p.committer.Complete(ctx, lease, resultJSON)
 }
 
-func (p commitRoutedPlane) FailRetryable(ctx context.Context, lease cutovercontract.Lease) error {
-	return p.committer.FailRetryable(ctx, lease)
+func (p commitRoutedPlane) FailRetryable(ctx context.Context, lease cutovercontract.Lease, detail cutovercontract.FailureDetail) error {
+	return p.committer.FailRetryable(ctx, lease, detail)
 }
 
-func (p commitRoutedPlane) FailTerminal(ctx context.Context, lease cutovercontract.Lease) error {
-	return p.committer.FailTerminal(ctx, lease)
+func (p commitRoutedPlane) FailTerminal(ctx context.Context, lease cutovercontract.Lease, detail cutovercontract.FailureDetail) error {
+	return p.committer.FailTerminal(ctx, lease, detail)
 }
 
 // compareSink is the shadow-mode committer: it observes the collector
 // result, logs its byte count and sha256, and drops it without calling
 // CommitClaimFacts or Complete. Failure outcomes still delegate
-// downstream so a failed shadow run releases its hold instead of
-// squatting the lease to expiry. It never commits, by construction:
-// neither commit nor complete has a downstream call.
+// downstream with their failure detail intact, so a failed shadow run
+// records its retryable or terminal outcome instead of squatting the
+// lease to expiry. It never commits, by construction: neither commit
+// nor complete has a downstream call.
 type compareSink struct {
 	downstream Committer
 	logger     *slog.Logger
@@ -156,12 +157,12 @@ func (s *compareSink) logObserved(msg string, lease cutovercontract.Lease, resul
 		"result_sha256", hex.EncodeToString(sum[:]))
 }
 
-func (s *compareSink) FailRetryable(ctx context.Context, lease cutovercontract.Lease) error {
-	return s.downstream.FailRetryable(ctx, lease)
+func (s *compareSink) FailRetryable(ctx context.Context, lease cutovercontract.Lease, detail cutovercontract.FailureDetail) error {
+	return s.downstream.FailRetryable(ctx, lease, detail)
 }
 
-func (s *compareSink) FailTerminal(ctx context.Context, lease cutovercontract.Lease) error {
-	return s.downstream.FailTerminal(ctx, lease)
+func (s *compareSink) FailTerminal(ctx context.Context, lease cutovercontract.Lease, detail cutovercontract.FailureDetail) error {
+	return s.downstream.FailTerminal(ctx, lease, detail)
 }
 
 // runEnabled builds the enabled flow and runs it until ctx ends. Any

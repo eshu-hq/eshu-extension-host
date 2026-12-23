@@ -56,9 +56,9 @@ sequenceDiagram
       H->>CP: commit result bytes unchanged
       H->>CP: complete the claim
     else result state is anything else
-      H->>CP: fail the claim retryable plus release, before any commit call
+      H->>CP: fail the claim before any commit call (terminal state fails terminal; any other state fails retryable with backoff, no release)
     else run or commit failed
-      H->>CP: fail the claim (retryable, or terminal if the grant was denied or the carrier was terminally refused)
+      H->>CP: fail the claim (retryable with backoff, or terminal if the grant was denied, the carrier was terminally refused, or the attempt budget is spent)
     end
   end
 ```
@@ -69,10 +69,11 @@ JSON request to stdin, heartbeat every third of the lease
 while it runs, and read one JSON result from stdout. Dry run
 logs byte count and hash and commits nothing. A complete-state
 result is committed unchanged and the claim completed; any
-other result state fails the claim as retryable (plus release)
-before any commit call. A
-failed run or commit fails the claim as retryable, or
-terminal if the producer grant was denied or the plane
-terminally refused the result carrier (4xx code invalid,
-e.g. a complete-state carrier refused on identity grounds;
-a 5xx stays retryable).
+other result state fails the claim before any commit call —
+the terminal state fails terminal, every other state fails
+retryable with exponential backoff and no release. A failed
+run or commit fails the claim the same way, or terminal if
+the producer grant was denied, the plane terminally refused
+the result carrier (4xx code invalid, e.g. a complete-state
+carrier refused on identity grounds; a 5xx stays retryable),
+or the attempt budget is spent.
