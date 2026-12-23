@@ -7,9 +7,11 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -151,15 +153,34 @@ func TestFailClaimNeverReleasesAfterFailedFailRetryable(t *testing.T) {
 	// Regression (issue #33): when FailRetryable itself errors, a
 	// follow-up Release would succeed and reset visible_at while
 	// wiping the failure telemetry. failClaim must call Release zero
-	// times; lease expiry owns the claim instead.
+	// times and surface the fail error + telemetry in the structured
+	// log; lease expiry owns the claim instead.
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	plane := &fakePlane{failRetryErr: errors.New("plane write failed")}
-	failClaim(context.Background(), testConfig(), plane, fencedLease(),
+	lease := fencedLease()
+	lease.Attempt = 1
+	failClaim(context.Background(), cfg, plane, lease,
 		failureFor(errors.New("boom"), "collector_run", "retryable"))
 	if got := plane.releases(); got != 0 {
 		t.Fatalf("Release calls after a failed FailRetryable = %d, want 0", got)
 	}
 	if got := len(plane.failCalls("FailRetryable")); got != 1 {
 		t.Fatalf("FailRetryable calls = %d, want 1", got)
+	}
+	logged := logs.String()
+	for _, want := range []string{
+		`"event_name":"runtime.claim.failed"`,
+		`"failure_class":"retryable"`,
+		`"failure_operation":"collector_run"`,
+		`"attempt":1`,
+		`"visible_at":`,
+		`"fail_error":"plane write failed"`,
+	} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("runtime.claim.failed log missing %s: %s", want, logged)
+		}
 	}
 }
 

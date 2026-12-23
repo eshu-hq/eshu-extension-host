@@ -3,11 +3,14 @@
 
 // Claim-failure routing (issue #33): build the explicit failure detail
 // for one failed claim, route it retryable-with-backoff or terminal,
-// and escalate an exhausted attempt budget to terminal. A fail outcome
-// is the last word on a claim here: no Release follows it, because a
-// Release after FailRetryable resets visible_at to now and wipes the
-// recorded failure telemetry; lease expiry is the safe fallback when
-// the fail call itself fails.
+// and escalate an exhausted attempt budget to terminal. When a
+// satellite result carries multiple statuses, failure_class selects the
+// first valid non-empty value and retry_after_seconds selects the
+// maximum positive hint clamped to [0, 3600]s. A fail outcome is the
+// last word on a claim here: no Release follows it, because a Release
+// after FailRetryable resets visible_at to now and wipes the recorded
+// failure telemetry; lease expiry is the safe fallback when the fail
+// call itself fails.
 package worker
 
 import (
@@ -294,22 +297,33 @@ func failClaim(ctx context.Context, cfg Config, plane cutovercontract.ClaimPlane
 		detail.VisibleAt = time.Time{}
 	}
 	outcome := "retryable"
+	var failErr error
 	if terminal {
 		outcome = "terminal"
 		if detail.Class == "retryable" {
 			detail.Class = "terminal"
 		}
-		_ = plane.FailTerminal(ctx, lease, detail)
+		failErr = plane.FailTerminal(ctx, lease, detail)
 	} else {
 		detail.VisibleAt = cfg.now().Add(retryDelay(lease.Attempt, failure.retryAfter))
-		_ = plane.FailRetryable(ctx, lease, detail)
+		failErr = plane.FailRetryable(ctx, lease, detail)
 	}
 	if cfg.Logger != nil {
-		cfg.Logger.Error("claim failed",
+		attrs := []any{
 			"event_name", "runtime.claim.failed",
 			"claim_id", lease.ClaimID,
 			"outcome", outcome,
+			"failure_class", detail.Class,
+			"failure_operation", detail.Operation,
+			"attempt", lease.Attempt,
 			"error", failure.cause,
-		)
+		}
+		if !detail.VisibleAt.IsZero() {
+			attrs = append(attrs, "visible_at", detail.VisibleAt)
+		}
+		if failErr != nil {
+			attrs = append(attrs, "fail_error", failErr)
+		}
+		cfg.Logger.Error("claim failed", attrs...)
 	}
 }
