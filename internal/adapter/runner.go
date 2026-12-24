@@ -58,6 +58,10 @@ func (r ProcessRunner) RunCollector(ctx context.Context, contractJSON []byte) ([
 	if strings.TrimSpace(r.Path) == "" {
 		return nil, errors.New(redactSecrets("adapter command is required"))
 	}
+	// #nosec G204 -- r.Path and r.Args come from deploy-time operator config
+	// (ESHU_EXTENSIONHOST_COLLECTOR_PATH), never from claim payloads or
+	// network input; per-claim data is passed strictly on stdin with no
+	// shell interpolation.
 	cmd := exec.CommandContext(ctx, r.Path, r.Args...)
 	cmd.Stdin = bytes.NewReader(contractJSON)
 	// Child stderr is discarded by design: error strings carry counts and
