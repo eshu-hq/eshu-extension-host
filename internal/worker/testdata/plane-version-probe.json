@@ -1,5 +1,5 @@
 {
-  "note": "Live check of which collector result contracts the commit lane stores. Run 2026-11-08 against ops-qa. Both calls use made-up claim ids that match nothing, so nothing could be stored either way: the point is which check stops each call.",
+  "note": "Live check of which collector result contracts the commit lane stores. Run 2026-11-08 against staging. Both calls use made-up claim ids that match nothing, so nothing could be stored either way: the point is which check stops each call.",
   "endpoint": "POST http://eshu-workflow-claim-plane:8080/workflow.v1/CommitClaimFacts, header Workflow-Protocol-Version: 1",
   "proven_nce": {
     "claim_plane_image": "ghcr.io/eshu-hq/eshu-workflow@sha256:bb4b1fa37d1dfaa92b30274c8c137010255fe8bebd76b1a4f12060b6bdf042eb",
