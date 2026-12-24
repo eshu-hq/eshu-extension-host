@@ -30,8 +30,8 @@ unsure which mode you're in. It tells you plainly.
 ## Environment for the enabled path
 
 These names are read in `cmd/extension-host/wireup.go` and
-`internal/worker/config.go`. In dark mode none of them are needed,
-which is rather the point of dark mode.
+`internal/worker/config.go`. In the default idle mode
+(`"mode":"dark"`) none of them are needed.
 
 | Variable | Required | What it does |
 |---|---|---|

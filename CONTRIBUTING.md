@@ -25,7 +25,7 @@ lint/test/race/image also execute).
 | `lint` | Go sources, `misc` catch-all, workflow changes |
 | `test` | Go sources, fixtures, shell scripts, `misc`, workflow changes |
 | `race` | Go sources, `misc`, workflow changes (plus a coverage artifact and the floor check; excludes the fixtures/shell triggers `test` has) |
-| `image` | `Dockerfile`/`.dockerignore`, Go sources, `misc`, workflow changes (build only, no push; asserts digest pins, dark posture, and the VERSION stamp) |
+| `image` | `Dockerfile`/`.dockerignore`, Go sources, `misc`, workflow changes (build only, no push; asserts digest pins, the idle default posture, and the VERSION stamp) |
 | `govulncheck` | Dependency changes (`go.mod`/`go.sum`), workflow changes; files an issue on scheduled failure |
 | `gosec` | Go sources, `misc`, workflow changes; advisory on PRs, SARIF upload on non-PR events only |
 | `ci-complete` | Always; fails on any needed lane failure, passes on legitimate skips |
@@ -37,7 +37,7 @@ There is no `shell` lane: `*.sh` changes select the `test` lane via the
 ## Coverage floor
 
 The `race` job fails below `COVERAGE_FLOOR` in `ci.yml` (90.0, the first
-measured baseline for the dark binary). The floor may only rise toward the
+measured baseline for this binary). The floor may only rise toward the
 90% target as tests land. Never lower it, exclude packages silently, or
 delete assertions to move the number.
 

@@ -1,5 +1,9 @@
 # Source provenance (eshu-hq/eshu#8877 Leaf 2)
 
+> Archived record. This file captures the state of the scaffold at
+> extraction time and is not kept current. See
+> [docs/README.md](../README.md) for how the host behaves today.
+
 ## What this scaffold is
 
 Dark-by-default deploy surface for the extracted extension host: a
@@ -32,8 +36,8 @@ and pins the published digest there.
   newest = `v1` (`go.mod:159-161`, `EXTRACTION_PREP.md` §5). The rc.15
   factschema pin is historical (eshu has since moved to `v0.1.0-rc.17`
   per eshu#10043); it is recorded here as scaffold-time truth only. The
-  dark binary couples to no pin: this module's `go.mod` carries only the
-  `go 1.26.10` directive (no external dependencies, asserted by
+  dark binary couples to no pin: this module's `go.mod` carries only a
+  `go` directive (no external dependencies, asserted by
   the module-import allowlist test and the `go list -m all` lint gate).
 - The dark binary vendors none of the above: it is new stdlib-only code,
   so there is no fork to drift. The claim-path wiring (Leaf 6) moves the
@@ -65,8 +69,8 @@ edit to either copy.
 Trigger note 2026-11-06 (host wireup, eshu-hq/eshu#8877): the
 claim-flow-flag clause has fired — `--claims-enabled`/`--dry-run` now
 exist — while the matrix itself still holds: no second release tag, no
-protocol major change, and `go.mod` still carries only the
-`go 1.26.10` directive (no external dependencies, per the unchanged
+protocol major change, and `go.mod` still carried only a
+`go` directive (no external dependencies, per the unchanged
 module-import allowlist invariant below).
 
 ## Destination stub state at scaffold time

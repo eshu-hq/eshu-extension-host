@@ -1,14 +1,15 @@
-# Dark extension-host image: pure-Go admin binary built reproducibly with
-# -trimpath. Module path is github.com/eshu-hq/eshu-extension-host; keep
+# Extension-host image: pure-Go binary built reproducibly with -trimpath.
+# Module path is github.com/eshu-hq/eshu-extension-host; keep
 # the COPY roots when this directory is the repository root.
 #
-# The dark binary carries no claim flow (eshu-hq/eshu#8877 Leaf 2): it
-# serves health/readiness/metrics only and fails closed on any claim-flow
-# flag. The image therefore needs no credentials, volumes, or network
-# egress to start.
+# By default the binary is idle (/healthz reports "mode":"dark"): it serves
+# health/readiness/metrics only and runs no claim flow until claims are
+# enabled with --claims-enabled or ESHU_EXTENSIONHOST_CUTOVER_ENABLED=1.
+# The image therefore needs no credentials, volumes, or network egress to
+# start.
 #
 # Base digests (re-verify with a registry lookup when bumping the tag;
-# verified 2026-11-04 during the Leaf 2 scaffold):
+# verified 2026-11-04):
 #   golang:1.26.12-bookworm -> sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0
 #   (multi-arch list; the builder stage below runs on the build platform)
 #   gcr.io/distroless/static:nonroot -> sha256:25ac8f0c3b2334a9eb05452266bd4697864a8c8ef0ef71e5e6480d7f92868329

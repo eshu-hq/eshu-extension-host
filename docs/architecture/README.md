@@ -20,11 +20,11 @@ diagram.
   `/readyz`, `/metrics`.
 - Claim-plane client over HTTP; child collectors over stdio.
   Those plus the admin listener are the only interfaces.
-- Go `1.26.10` pinned in `go.mod` (module
+- Go `1.26.12` pinned in `go.mod` (module
   `github.com/eshu-hq/eshu-extension-host`), no external
   dependencies, standard-library-only import boundary
   enforced by tests.
-- No durable state. See [boundaries](../concepts/boundaries.md).
+- No durable state. See [boundaries](../boundaries.md).
 
 ## Related repos
 
@@ -32,9 +32,10 @@ diagram.
   claim plane this host polls.
 - [eshu-sdk](https://github.com/eshu-hq/eshu-sdk): the
   collector contract. Requests to child collectors carry
-  protocol version `collector-sdk/v1alpha1`.
+  protocol version `collector-sdk/v1alpha1`. Paginated
+  `collector-sdk/v1alpha3` collectors run under Eshu core's
+  built-in host, not this one; see the
+  [protocol boundary](../contracts.md#protocol-boundary-v1alpha1-and-v1alpha3).
 - The component collectors (for example
   [eshu-collector-aws-cloud](https://github.com/eshu-hq/eshu-collector-aws-cloud)):
   the programs this host can run, one per claim.
-- Source pin, release, and rollback notes:
-  [PROVENANCE.md](../../PROVENANCE.md).
