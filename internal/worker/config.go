@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -225,7 +226,11 @@ func loadExtensionConfig(path string) (map[string]any, error) {
 	if path == "" {
 		return nil, fmt.Errorf("%s is required: the child runs blind without its deploy-pinned config", envConfigPath)
 	}
-	raw, err := os.ReadFile(path)
+	// #nosec G304 -- path comes solely from the deploy-time operator env var
+	// ESHU_COMPONENT_COLLECTOR_CONFIG_PATH, never from claim payloads or
+	// network input; filepath.Clean normalizes it while keeping symlinked
+	// ConfigMap/Secret mounts readable.
+	raw, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		return nil, fmt.Errorf("%s cannot be read: the extension config file is missing or unreadable", envConfigPath)
 	}

@@ -85,14 +85,47 @@ func TestConfigFromEnvLoadsExtensionConfig(t *testing.T) {
 	}
 }
 
+func TestConfigFromEnvCleansAndFollowsSymlinkedExtensionConfig(t *testing.T) {
+	// Deploy-time config paths may contain redundant separators or point
+	// through a symlink (e.g. Kubernetes ConfigMap/Secret volume mounts).
+	target := writeExtensionConfig(t, `{"collector_instance_id":"test-instance","targets":["t1"]}`)
+	linkDir := t.TempDir()
+	link := filepath.Join(linkDir, "mounted-config.json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("symlink extension config: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"unclean path", filepath.Dir(target) + string(os.PathSeparator) + "." + string(os.PathSeparator) + filepath.Base(target)},
+		{"symlinked path", link},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := requiredEnv(t)
+			values["ESHU_COMPONENT_COLLECTOR_CONFIG_PATH"] = tc.path
+			cfg, err := ConfigFromEnv(testEnv(values))
+			if err != nil {
+				t.Fatalf("ConfigFromEnv(%s): %v", tc.name, err)
+			}
+			if cfg.ExtensionConfig["collector_instance_id"] != "test-instance" {
+				t.Errorf("ExtensionConfig[collector_instance_id] = %v, want test-instance",
+					cfg.ExtensionConfig["collector_instance_id"])
+			}
+		})
+	}
+}
+
 func TestConfigFromEnvRequiresExtensionConfig(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "absent.json")
+	dirPath := t.TempDir()
 	for _, tc := range []struct {
 		name  string
 		value string
 	}{
 		{"unset", ""},
 		{"missing file", missing},
+		{"directory path", dirPath},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := requiredEnv(t)
