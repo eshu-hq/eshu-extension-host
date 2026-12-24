@@ -24,7 +24,7 @@
 #   gosec v2.30.0, run with -no-fail; the SARIF finding count is advisory
 #   until its false-positive rate here is measured, then blocking
 #
-# Coverage floor: 90.0, the first measured baseline for the dark binary
+# Coverage floor: 90.0, the first measured baseline for this binary
 # (CONTRIBUTING.md: starts at the measured baseline, may only rise toward
 # the 90% target — already met).
 
@@ -146,9 +146,10 @@ jobs:
           git diff --exit-code -- go.mod go.sum
       - name: zero non-stdlib module deps
         run: |
-          # PROVENANCE.md stakes stdlib-only: this proves no second module
-          # is required at all, so no claim-plane-capable dependency can
-          # enter under a path the import-boundary test does not list.
+          # docs/internal/PROVENANCE.md stakes stdlib-only: this proves no
+          # second module is required at all, so no claim-plane-capable
+          # dependency can enter under a path the import-boundary test does
+          # not list.
           [ "$(go list -m all)" = "github.com/eshu-hq/eshu-extension-host" ]
       - name: 500-line file cap (wc -l, sole static gate)
         run: |

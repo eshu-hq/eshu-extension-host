@@ -8,7 +8,7 @@ this host. It owns polling, leases, retries, and result
 delivery, once, for whichever collector binary you point it
 at.
 
-See [diagrams](../diagrams/README.md) for the pieces diagram
+See [diagrams](diagrams/README.md) for the pieces diagram
 and the one-claim sequence, with captions and text versions.
 
 ## One claim, start to finish (enabled mode)
@@ -54,6 +54,32 @@ Data in is claims from the claim plane. Data out is the
 collector's result bytes, committed exactly as they arrived,
 plus JSON log lines on stderr. The host never edits a
 result.
+
+## Protocol boundary: `v1alpha1` and `v1alpha3`
+
+The collector SDK wire protocol has more than one version, and
+this host speaks exactly one of them.
+
+- **This host: single-call `collector-sdk/v1alpha1`.** Each
+  child request carries `protocol_version`
+  `collector-sdk/v1alpha1` and the host expects one complete
+  result back. The version literal lives in
+  `internal/worker/loop.go`.
+- **`collector-sdk/v1alpha3` is paginated.** A v1alpha3 collector
+  such as `eshu-scanner-worker` returns its result as pages on
+  stdout. Eshu core's built-in extension host invokes it. This
+  standalone host does not.
+- **The claim plane enforces the split.** Its single-call commit
+  refuses a v1alpha3 result. The live probe in
+  `internal/worker/testdata/plane-version-probe.json` shows the
+  refusal (`protocol_version "collector-sdk/v1alpha3" is not a
+  single-call version`) next to a v1alpha1 result that clears the
+  same check.
+
+Operationally: don't set `ESHU_EXTENSIONHOST_COLLECTOR_PATH` to
+`eshu-scanner-worker`. Every commit would be refused. Run
+scanner workers through Eshu core, and run `v1alpha1` collectors
+under this host.
 
 Code pointers: `internal/cutovercontract/contract.go` holds
 the claim and runner interfaces, and

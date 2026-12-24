@@ -177,8 +177,8 @@ func TestOwnModuleAllowlistIsNarrow(t *testing.T) {
 }
 
 func TestModuleImportsAreAllowlisted(t *testing.T) {
-	// Whole-module invariant behind the PROVENANCE.md no-external-
-	// dependencies claim: every import is stdlib or own-module, so no
+	// Whole-module invariant behind the docs/internal/PROVENANCE.md
+	// no-external-dependencies claim: every import is stdlib or own-module, so no
 	// claim-plane-capable dependency can enter under an unlisted path.
 	// The worker-loop lane (eshu-hq/eshu#8877 Lane C) opened the
 	// own-module carve-out (see isAllowedModuleImport and

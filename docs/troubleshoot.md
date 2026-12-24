@@ -1,7 +1,8 @@
 # Troubleshoot the extension host
 
 Nothing is being collected? Read `/healthz` first.
-`"mode":"dark"` means claims were never turned on. That's a
+`"mode":"dark"` means the host is idle: claims were never
+turned on. That's a
 setting, not an outage, and it's the most common false alarm
 with this binary.
 
@@ -24,13 +25,17 @@ If it's enabled and still quiet:
   and turns terminal once its attempt budget (10 by default,
   `ESHU_COMPONENT_COLLECTOR_CLAIM_MAX_ATTEMPTS`) is spent; the
   recorded failure class and message on the claim say why.
+- Every commit refused? Check the collector speaks single-call
+  `collector-sdk/v1alpha1`. A `collector-sdk/v1alpha3` collector
+  such as `eshu-scanner-worker` is refused by the claim plane; see
+  the [protocol boundary](contracts.md#protocol-boundary-v1alpha1-and-v1alpha3).
 - Claims not matching? The kind and instance id have to
   match what the claim plane is offering. The instance id
   comes from `ESHU_COMPONENT_COLLECTOR_INSTANCE_ID` and
   nowhere else.
 
 Startup failures name the offending variable. They're
-usually right; see [configuration](../reference/configuration.md).
+usually right; see [configuration](configuration.md).
 
 Killing the process is safe. SIGINT or SIGTERM stops it
 cleanly, and any lease it's holding just expires on the

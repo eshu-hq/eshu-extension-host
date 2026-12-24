@@ -1,6 +1,6 @@
 # Local parity for CI: `make ci` runs the lint, test, and race lane
 # commands from .github/workflows/ci.yml. CI stays authoritative; this
-# target is the whole local contract (see README.md, "Build and test").
+# target is the whole local contract (see README.md, "Development").
 #
 #   make ci            # lint + test + race (with the coverage floor)
 #   make lint          # vet, golangci-lint, gofumpt, tidy, 500-line cap
