@@ -319,7 +319,7 @@ func TestCommitClaimFactsLeaseDuration(t *testing.T) {
 }
 
 func TestCommitClaimFactsTerminalCarrierRefusal(t *testing.T) {
-	// Live replay (ops-qa 2026-11-09, issue #22): the plane refuses a
+	// Live replay (staging 2026-11-09, issue #22): the plane refuses a
 	// terminal-state carrier with code invalid — the core identity gate
 	// rejects every non-complete result state, so retrying the same
 	// carrier can never succeed. The client must surface the seam

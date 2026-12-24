@@ -11,9 +11,9 @@ default: dark mode still opens no store, dials no plane, and claims no
 work; the enabled flow (worker loop, claim-plane client, collector
 runner, `--dry-run` shadow sink) runs only behind the gate. Refs #8877
 (no closing keyword; the cutover stays staged behind #9376 -> #9381).
-The dark Deployment/Service overlay is NOT in this repo: it lands via
-the deploy PR (boatsgroup#532), staged behind the first tag release, and
-pins the published digest there.
+The dark Deployment/Service overlay is NOT in this repo: it lives in an
+external GitOps deployment repository, staged behind the first tag release,
+and pins the published digest there.
 
 ## Source pin (in-tree truth this scaffold stages)
 
@@ -98,5 +98,4 @@ automatically if #9381 wiring ever adds a satellite-owned store.
   TestOwnModuleAllowlistIsNarrow and the unchanged ban list. The lint lane
   additionally asserts `go list -m all` reports only this module.
 - Image provenance: first tag release records `subject-digest` plus SLSA
-  and SBOM attestations in GHCR; the deploy overlay (boatsgroup#532)
-  pins that digest.
+  and SBOM attestations in GHCR; the external deploy overlay pins that digest.
