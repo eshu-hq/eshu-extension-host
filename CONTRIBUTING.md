@@ -6,38 +6,42 @@
 `golangci-lint run`, gofumpt format check, `go mod tidy -diff`, the 500-line
 `.go` cap, `go build`, the full test suite, and the race suite with the
 coverage floor (90.0, may only rise). `make actionlint` mirrors the workflow
-lint in the `lint` lane. Run `make ci` before every push. It needs
-`golangci-lint` and `actionlint` on `PATH`; CI pins its own copies
-(golangci-lint v2.12.2 via the lint action, actionlint 1.7.12 hardcoded
-with a sha256 pin in `ci.yml`).
+lint in CI's `actionlint` lane. Run `make ci` before every push. It needs
+`golangci-lint` and `actionlint` on `PATH`; CI pins its own copies via the
+reusable `eshu-hq/.github` workflow (`golangci-lint` v2.13.0, `actionlint`
+1.7.12 with sha256 verification).
 
 ## CI lanes
 
-Job names are frozen because the `main` ruleset requires `ci-complete`.
+`.github/workflows/ci.yml` is a thin caller over the pinned
+`eshu-hq/.github/.github/workflows/go-collector-ci.yml` reusable workflow.
+The `main` ruleset requires the caller's `ci-complete` check.
 Conditions below are the PR-event path; on `push`, `schedule`, and
-`workflow_dispatch` every lane except the path-filtered skips runs
-(schedule = full lane sweep: govulncheck + gosec file findings issues,
-lint/test/race/image also execute).
+`workflow_dispatch` every lane except `shell` runs
+(schedule = full lane sweep: `scheduled-findings` files per-scan issues
+when `govulncheck` or `gosec` fails).
 
 | Lane | Runs on a PR when |
 | --- | --- |
-| `changes` | Always (path filter; other lanes consume its outputs) |
-| `lint` | Go sources, `misc` catch-all, workflow changes |
-| `test` | Go sources, fixtures, shell scripts, `misc`, workflow changes |
-| `race` | Go sources, `misc`, workflow changes (plus a coverage artifact and the floor check; excludes the fixtures/shell triggers `test` has) |
-| `image` | `Dockerfile`/`.dockerignore`, Go sources, `misc`, workflow changes (build only, no push; asserts digest pins, the idle default posture, and the VERSION stamp) |
-| `govulncheck` | Dependency changes (`go.mod`/`go.sum`), workflow changes; files an issue on scheduled failure |
-| `gosec` | Go sources, `misc`, workflow changes; advisory on PRs, SARIF upload on non-PR events only |
-| `ci-complete` | Always; fails on any needed lane failure, passes on legitimate skips |
+| `changes` | Always (path filter; `lanes` consumes its outputs) |
+| `lanes / lint` | Go sources, `misc` catch-all, workflow changes |
+| `lanes / test` | Go sources, fixtures, shell scripts, `misc`, workflow changes |
+| `lanes / race` | Go sources, `misc`, workflow changes (plus a coverage artifact and the floor check; excludes the fixtures/shell triggers `test` has) |
+| `lanes / shell` | Shell script (`*.sh`) changes |
+| `lanes / image` | `Dockerfile`/`.dockerignore`, Go sources, `misc`, workflow changes (build only, no push; asserts digest pins, the idle default posture, and the VERSION stamp) |
+| `lanes / boundary` | Go sources, `misc`, workflow changes (stdlib-only closure, `git diff --check`, import boundary tests) |
+| `lanes / govulncheck` | Dependency changes (`go.mod`/`go.sum`), workflow changes; files an issue on scheduled failure |
+| `lanes / gosec` | Go sources, `misc`, workflow changes; advisory on PRs, blocking on schedule, SARIF upload on non-PR events only |
+| `lanes / actionlint` | Workflow changes |
+| `ci-complete` | Always; fails on any needed job failure, passes on legitimate skips |
 
 Docs-only PRs run no lane and stay mergeable through `ci-complete`.
-There is no `shell` lane: `*.sh` changes select the `test` lane via the
-`shell` filter group.
 
 ## Coverage floor
 
-The `race` job fails below `COVERAGE_FLOOR` in `ci.yml` (90.0, the first
-measured baseline for this binary). The floor may only rise toward the
+The `race` lane fails below `coverage-floor` in `ci.yml` (90.0, matched by
+`COVERAGE_FLOOR` in `Makefile` and enforced by
+`TestCoverageFloorAndLintConfigParity`). The floor may only rise toward the
 90% target as tests land. Never lower it, exclude packages silently, or
 delete assertions to move the number.
 
