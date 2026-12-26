@@ -1,61 +1,159 @@
 # Operate the extension host
 
+This guide covers running the container image, wiring a collector
+binary, monitoring health and logs, troubleshooting failed or idle
+claims, cutting a release, and running local development checks.
+See [architecture diagrams](architecture.md#diagrams) for the component
+and claim-lifecycle diagrams.
+
 ## The image
+
+Build the image locally:
 
 ```bash
 docker build -t eshu-extension-host .
 ```
 
-One static binary at `/extension-host`, running as user
-`65532`, exposing port `8082`. In default mode it needs no
-credentials, no volumes, and no network access to start.
-Enabling claims adds two needs: the collector binary has to
-exist at the configured path, and the process has to reach
-the claim plane URL. The image doesn't carry a collector
-for you.
-
-## What to watch
-
-`GET /healthz` and `GET /readyz` return the same JSON:
-`status`, `mode` (`dark` means idle, with claiming
-disabled, which is the default; `enabled` means claiming), `claims_enabled` (`0` or `1`), and `version`.
-There are no dependencies to probe here, so ready simply
-means serving. Don't read more into it than that.
-
-`GET /metrics` serves Prometheus text with
-`extension_host_build_info`, `extension_host_claims_enabled`,
-and `extension_host_uptime_seconds`. The middle one is the
-one you'll actually glance at.
-
-Logs are structured JSON on stderr. The events worth knowing
-are `runtime.startup.ready`, `runtime.serve.failed`,
-`runtime.startup.failed`, `runtime.dryrun.compare`, and
-`runtime.claim.failed`. Child stderr is thrown away, so if a
-collector is unhappy you won't see its complaints here.
-You'll see the claim fail, and that's your cue to run the
-collector by hand.
+The image contains one static binary at `/extension-host`, runs as user
+`65532`, and exposes port `8082`. In default idle mode (`"mode":"dark"`)
+it needs no credentials, no volumes, and no network access to start.
+Enabling claims adds two requirements: the collector binary must exist
+and be executable at the configured path, and the process must reach the
+claim plane URL. The image does not bundle a collector binary.
 
 ## Put the collector where the host can run it
 
-The host has no install command. It runs whatever
-executable you point it at, once per claim, over stdin and
-stdout.
+The host has no install command. It runs whatever executable you point
+it at, once per claim, over stdin and stdout.
 
-1. Put the collector binary somewhere the host process can
-   execute it, inside the same container or VM. The host
-   image doesn't carry one for you.
-2. Set `ESHU_EXTENSIONHOST_COLLECTOR_PATH` to that path, plus
-   the rest of the enabled-mode environment in
-   [configuration](configuration.md).
+1. Place the collector binary somewhere the host process can execute it,
+   inside the same container or VM.
+2. Set `ESHU_EXTENSIONHOST_COLLECTOR_PATH` to that path, along with the
+   rest of the enabled-mode environment variables in
+   [configuration](configuration.md#environment-for-the-enabled-path).
 3. Turn claims on (`--claims-enabled` or
-   `ESHU_EXTENSIONHOST_CUTOVER_ENABLED=1`) and confirm
-   `/healthz` reports `"mode":"enabled"`.
+   `ESHU_EXTENSIONHOST_CUTOVER_ENABLED=1`) and confirm `/healthz`
+   reports `"mode":"enabled"`.
 
-The collector must speak single-call `collector-sdk/v1alpha1`;
-see the [protocol boundary](contracts.md#protocol-boundary-v1alpha1-and-v1alpha3).
-If the collector is distributed by its own tooling, install it
-with that tooling first, then point this host at the installed
-program. Dry-run mode is a good rehearsal before you commit real
-results.
+The collector must speak single-call `collector-sdk/v1alpha1`; see the
+[protocol boundary](contracts.md#protocol-boundary-v1alpha1-and-v1alpha3).
+If a collector ships with its own installer or packaging, install it
+first and point `ESHU_EXTENSIONHOST_COLLECTOR_PATH` at the installed
+binary. Use `--dry-run` to rehearse before committing real results.
 
-Diagrams live in [diagrams](diagrams/README.md).
+## What to watch
+
+`GET /healthz` and `GET /readyz` return the same JSON payload:
+
+- `status`: `"ok"`
+- `mode`: `"dark"` (idle, claiming disabled — the default) or
+  `"enabled"` (claiming active)
+- `claims_enabled`: `0` or `1`
+- `version`: build version (`dev` locally, or the stamped release tag)
+
+Because the host has no downstream readiness probes, ready simply means
+the admin HTTP listener is serving.
+
+`GET /metrics` serves Prometheus text format with three metrics:
+
+- `extension_host_build_info`
+- `extension_host_claims_enabled`
+- `extension_host_uptime_seconds`
+
+Logs are structured JSON written to stderr. Key event names:
+
+- `runtime.startup.ready`
+- `runtime.startup.failed`
+- `runtime.serve.failed`
+- `runtime.dryrun.compare`
+- `runtime.claim.failed`
+
+Child stderr is discarded by design, so collector error output does not
+appear in host logs. When a claim fails, inspect the logged failure
+event and run the collector binary directly to debug child-side errors.
+
+## Troubleshooting
+
+### Nothing is being collected
+
+Check `/healthz` first. `"mode":"dark"` means the host is idle and
+claims were never turned on. That is the default configuration, not an
+outage.
+
+If `/healthz` reports `"mode":"enabled"` and work is still not moving:
+
+- **Claim plane reachability:** Confirm the host process can reach
+  `ESHU_WORKFLOW_CLAIM_PLANE_URL` from inside the container or VM.
+- **Collector path:** Confirm `ESHU_EXTENSIONHOST_COLLECTOR_PATH` exists
+  and is executable inside the host's container or VM.
+- **Claim selector mismatch:** The collector kind and instance id must
+  match what the claim plane offers. The instance id comes strictly from
+  `ESHU_COMPONENT_COLLECTOR_INSTANCE_ID` and is never derived from the
+  producer id.
+- **Startup failures:** Startup errors name the missing or invalid
+  environment variable without logging its value. Check the variable
+  rules in [configuration](configuration.md).
+
+### Claims keep failing
+
+Look for `runtime.claim.failed` events in stderr logs:
+
+- **Invalid or oversize stdout:** A child that emits more than one JSON
+  value or more than 4 MiB on stdout fails its claim.
+- **Protocol mismatch (every commit refused):** Confirm the collector
+  speaks single-call `collector-sdk/v1alpha1`. A `collector-sdk/v1alpha3`
+  collector such as `eshu-scanner-worker` is refused by the claim plane;
+  see the
+  [protocol boundary](contracts.md#protocol-boundary-v1alpha1-and-v1alpha3).
+- **Terminal vs. retryable failures:**
+  - A denied producer grant fails terminal.
+  - A terminally refused result carrier (a 4xx code invalid refusal,
+    such as a complete-state carrier refused on identity grounds) fails
+    terminal; a 5xx stays retryable.
+  - A non-complete result state never reaches the commit call: the
+    terminal state fails the claim terminal, and every other state fails
+    retryable with exponential backoff.
+  - Retryable claims back off exponentially per attempt (`1s`, `2s`,
+    `4s`, ..., capped at `1h`) and turn terminal once the attempt budget
+    (`10` by default, `ESHU_COMPONENT_COLLECTOR_CLAIM_MAX_ATTEMPTS`) is
+    spent. The recorded failure class and message on the claim explain
+    why it failed.
+
+### Stopping the host
+
+Stopping the process is safe. `SIGINT` or `SIGTERM` drains the admin
+listener and exits cleanly. Because the host holds no durable state, any
+held lease expires on the claim plane.
+
+## Release
+
+Pushing a `v[0-9]*` tag runs `.github/workflows/release.yml`:
+
+1. Per-architecture staged builds (`linux/amd64`, `linux/arm64`) and
+   Trivy `HIGH`/`CRITICAL` vulnerability gates.
+2. Multi-arch image push to `ghcr.io/eshu-hq/eshu-extension-host` with
+   SLSA build provenance and SPDX SBOM attestations.
+3. GitHub Release creation attaching the SPDX SBOM.
+
+Run `make ci` before tagging a release.
+
+## Development and contributing
+
+Read [CONTRIBUTING.md](../CONTRIBUTING.md) before opening a pull
+request. Go `1.26.12` is pinned in `go.mod` (module
+`github.com/eshu-hq/eshu-extension-host`) with zero external
+dependencies and a standard-library-only import boundary enforced by
+tests and CI.
+
+```bash
+make ci          # lint + test + race, with the coverage floor
+make lint        # vet, golangci-lint, format check, tidy, 500-line cap
+make test        # build + full test suite
+make race        # race suite + coverage floor (90.0)
+make actionlint  # workflow file lint
+```
+
+`make ci` requires `golangci-lint` and `actionlint` on `PATH`; CI pins
+its own copies (see [CONTRIBUTING.md](../CONTRIBUTING.md)). There is no
+`SECURITY.md` in this repository. The license is MIT; see
+[LICENSE](../LICENSE).

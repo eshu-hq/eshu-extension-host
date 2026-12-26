@@ -91,17 +91,11 @@ without committing results.
 | Doc | What's in it |
 |---|---|
 | [docs/README.md](docs/README.md) | Documentation index: start here |
-| [docs/getting-started/README.md](docs/getting-started/README.md) | Run health-only, then learn what claiming takes |
-| [docs/operate.md](docs/operate.md) | Run the image and read health, metrics, and logs |
-| [docs/troubleshoot.md](docs/troubleshoot.md) | Nothing collected, or claims keep failing |
-| [docs/release.md](docs/release.md) | Publish an image from a version tag |
-| [docs/contracts.md](docs/contracts.md) | The claim contract and the `v1alpha1` / `v1alpha3` boundary |
-| [docs/boundaries.md](docs/boundaries.md) | What the host never touches |
-| [docs/configuration.md](docs/configuration.md) | Flags, the enabled-mode environment, and the cutover gate |
-| [docs/architecture/README.md](docs/architecture/README.md) | Where the host sits in Eshu |
-| [docs/diagrams/README.md](docs/diagrams/README.md) | Every diagram, with captions and text versions |
-| [docs/contributing/README.md](docs/contributing/README.md) | Local gates before a pull request |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Local gates and CI lanes |
+| [docs/configuration.md](docs/configuration.md) | Quick start (idle and enabled), flags, environment variables, and the cutover gate |
+| [docs/operate.md](docs/operate.md) | Container image, health/metrics/logs, troubleshooting, release, and local checks |
+| [docs/contracts.md](docs/contracts.md) | The claim contract and the `v1alpha1` / `v1alpha3` protocol boundary |
+| [docs/architecture.md](docs/architecture.md) | Where the host sits in Eshu, stateless boundaries, and Mermaid diagrams |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Local gates, coverage floor, and CI lanes |
 
 Vocabulary the docs lean on: a claim is one unit of collector work
 handed out by Eshu, a lease is its time limit, a heartbeat extends
