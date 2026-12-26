@@ -11,7 +11,7 @@
 # Needs `actionlint` and `golangci-lint` on PATH (see CONTRIBUTING.md);
 # CI pins its own copies.
 
-GOLANGCI_LINT_VERSION ?= v2.12.2
+GOLANGCI_LINT_VERSION ?= v2.13.0
 COVERAGE_FLOOR ?= 90.0
 
 .PHONY: ci lint test race actionlint
