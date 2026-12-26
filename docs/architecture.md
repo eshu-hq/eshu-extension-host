@@ -3,8 +3,10 @@
 ## Place in Eshu
 
 `eshu-extension-host` is Eshu's standalone supervisor for component
-collectors. It is pre-release and does not replace the built-in host
-that runs inside Eshu core yet. Core runs the claim plane; this host
+collectors. It ships as a standalone container image
+(`ghcr.io/eshu-hq/eshu-extension-host`, see [operate.md](operate.md)) and runs
+alongside the built-in host inside Eshu core (`eshu-deploy` continues to use
+core's built-in host by default). Core runs the claim plane; this host
 polls it, runs one collector child per claim over stdin and stdout,
 heartbeats the lease while the child runs, and commits the result
 unchanged. Collectors stay small, one-shot programs and never poll for
