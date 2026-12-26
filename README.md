@@ -1,7 +1,11 @@
 # eshu-extension-host
 
-Status: pre-release. It doesn't replace the host that runs inside
-Eshu core yet, and by default it does no collection work at all.
+Status: live. Ships as the standalone container image
+`ghcr.io/eshu-hq/eshu-extension-host` (see [docs/operate.md](docs/operate.md))
+and runs alongside Eshu core and `eshu-workflow` deployments, while Eshu core
+keeps its built-in host (`eshu-deploy` continues to use core's built-in host by
+default). By default it stays idle and runs no collectors until you explicitly
+opt in and configure an extension component.
 
 Here's what it is: some Eshu collectors ship as separate one-shot
 programs that read one request, write one result, and exit. They
@@ -46,17 +50,18 @@ The contract details are in [docs/contracts.md](docs/contracts.md).
 
 ## How the five platform services fit together
 
-Five pre-release services sit around Eshu core. This repo is one of
-them: the standalone host in the middle of the diagram.
+Five services sit around Eshu core: four live services and one
+experimental scaffold (`eshu-ingester`). This repo is the standalone
+host in the middle of the diagram.
 
 ```mermaid
 flowchart LR
-    PROV["External Providers<br/>(GitHub, GitLab, AWS, GCP,<br/>Jira, PagerDuty, Bitbucket)"] -->|"signed webhooks"| WH["eshu-webhook<br/>(pre-release HTTP service)<br/>verifies & normalizes triggers"]
+    PROV["External Providers<br/>(GitHub, GitLab, AWS, GCP,<br/>Jira, PagerDuty, Bitbucket)"] -->|"signed webhooks"| WH["eshu-webhook<br/>(HTTP service)<br/>verifies & normalizes triggers"]
     WH -->|"POST /api/v1/webhook/intake/*"| CORE["Eshu core<br/>(intake API, reducer,<br/>graph & built-in host)"]
-    WF["eshu-workflow<br/>(pre-release: coordinator + claim-plane)<br/>plans runs & leases work claims"] -->|"leased claims"| EH["eshu-extension-host<br/>(pre-release standalone host)<br/>runs single-call collector-sdk/v1alpha1"]
+    WF["eshu-workflow<br/>(coordinator + claim-plane)<br/>plans runs & leases work claims"] -->|"leased claims"| EH["eshu-extension-host<br/>(standalone host)<br/>runs single-call collector-sdk/v1alpha1"]
     EH -->|"commit results & complete claim"| WF
     WF -.->|"claim & run coordination"| CORE
-    CORE -->|"paginated collector-sdk/v1alpha3<br/>(via core extension host)"| SW["eshu-scanner-worker<br/>(pre-release CLI binaries)<br/>4 short-lived scanner programs"]
+    CORE -->|"paginated collector-sdk/v1alpha3<br/>(via core extension host)"| SW["eshu-scanner-worker<br/>(CLI binaries)<br/>4 short-lived scanner programs"]
     SW -->|"stdout result pages"| CORE
     ING["eshu-ingester<br/>(experimental scaffold)<br/>in-memory batcher prototype"] -.->|"planned intake step,<br/>not wired in production"| CORE
 ```
@@ -114,7 +119,7 @@ claims out. This host is a client of it.
   the programs this host can run, one per claim.
 - [eshu-deploy](https://github.com/eshu-hq/eshu-deploy): Helm charts and
   Compose files for running the stack.
-- [Collector and Reducer Readiness](https://github.com/eshu-hq/eshu/blob/main/docs/public/reference/collector-reducer-readiness.md) and the 31-repo
+- [Collector and Reducer Readiness](https://github.com/eshu-hq/eshu/blob/main/docs/public/reference/collector-reducer-readiness.md) and the
   [Repository Map](https://github.com/eshu-hq/eshu/blob/main/REPOSITORIES.md).
 
 ## Development
