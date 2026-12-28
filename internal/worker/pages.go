@@ -234,7 +234,7 @@ func isVerdictPage(state string, facts []json.RawMessage) bool {
 // declared total must match the reassembled count, or the assembly
 // fails closed instead of committing a short generation as whole.
 func assemblePagedResult(final []byte, facts, statuses []json.RawMessage, declaredTotal int) ([]byte, error) {
-	if declaredTotal > 0 && len(facts) != declaredTotal {
+	if len(facts) != declaredTotal {
 		return nil, fmt.Errorf("worker: paged result reassembled %d facts, want declared total %d",
 			len(facts), declaredTotal)
 	}

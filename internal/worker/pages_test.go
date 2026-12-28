@@ -239,6 +239,20 @@ func TestCollectPagesFramingViolations(t *testing.T) {
 			}
 		})
 	}
+	t.Run("omitted total with facts", func(t *testing.T) {
+		p0 := pageResult("collector-sdk/v1alpha3", "complete", []string{"a"},
+			`{"cursor":"tok","more":true,"page_index":0}`)
+		p1 := pageResult("collector-sdk/v1alpha3", "complete", []string{"b"},
+			`{"more":false,"page_index":1}`)
+		runner := &scriptRunner{answers: []scriptAnswer{{result: p1}}}
+		_, err := collectPages(context.Background(), cfg, runner, contractFor(cfg, testLease()), p0)
+		if err == nil || !strings.Contains(err.Error(), "reassembled 2 facts, want declared total 0") {
+			t.Fatalf("omitted total_facts err = %v, want reassembled 2 facts, want declared total 0", err)
+		}
+		if !pageFailure(err).terminal {
+			t.Fatal("omitted total_facts violation routes non-terminal, want terminal")
+		}
+	})
 }
 
 // TestCollectPagesVerdictPage proves a retryable continuation verdict
