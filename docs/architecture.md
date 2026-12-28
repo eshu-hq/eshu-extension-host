@@ -39,11 +39,12 @@ not open a database, contact the claim plane, or start any collector.
 reports `extension_host_claims_enabled 0`.
 
 Collection runs only when an operator turns it on with
-`--claims-enabled` or `ESHU_EXTENSIONHOST_CUTOVER_ENABLED=1`. Any other
-value for that variable fails at startup; there is no half-enabled
+`--claims-enabled` or a Go true spelling of
+`ESHU_EXTENSIONHOST_CUTOVER_ENABLED` (`1`, `t`, `true`). Any other
+spelling fails at startup; there is no half-enabled
 state. See [configuration](configuration.md#the-cutover-gate) for the
 exact gate rules, including the caveat that `--claims-enabled=false`
-does not override `ESHU_EXTENSIONHOST_CUTOVER_ENABLED=1`.
+does not override an enabled `ESHU_EXTENSIONHOST_CUTOVER_ENABLED`.
 
 ### What it needs and what it never touches
 
@@ -137,9 +138,9 @@ grounds; a 5xx stays retryable), or the attempt budget is spent.
   this host polls.
 - [eshu-sdk](https://github.com/eshu-hq/eshu-sdk): the collector
   contract. Requests to child collectors carry protocol version
-  `collector-sdk/v1alpha1`. Paginated `collector-sdk/v1alpha3`
-  collectors run under Eshu core's built-in host, not this one; see the
-  [protocol boundary](contracts.md#protocol-boundary-v1alpha1-and-v1alpha3).
+  `collector-sdk/v1alpha1` by default, or `v1alpha2`–`v1alpha4` when
+  the operator opts into paging; see the
+  [protocol boundary](contracts.md#protocol-boundary-v1alpha1-through-v1alpha4).
 - Component collectors (for example,
   [eshu-collector-aws-cloud](https://github.com/eshu-hq/eshu-collector-aws-cloud)):
   the programs this host runs, one per claim.

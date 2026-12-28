@@ -32,14 +32,24 @@ it at, once per claim, over stdin and stdout.
    rest of the enabled-mode environment variables in
    [configuration](configuration.md#environment-for-the-enabled-path).
 3. Turn claims on (`--claims-enabled` or
-   `ESHU_EXTENSIONHOST_CUTOVER_ENABLED=1`) and confirm `/healthz`
+   `ESHU_EXTENSIONHOST_CUTOVER_ENABLED=true`) and confirm `/healthz`
    reports `"mode":"enabled"`.
 
-The collector must speak single-call `collector-sdk/v1alpha1`; see the
-[protocol boundary](contracts.md#protocol-boundary-v1alpha1-and-v1alpha3).
+The collector must speak single-call `collector-sdk/v1alpha1` by
+default; see the
+[protocol boundary](contracts.md#protocol-boundary-v1alpha1-through-v1alpha4).
 If a collector ships with its own installer or packaging, install it
 first and point `ESHU_EXTENSIONHOST_COLLECTOR_PATH` at the installed
-binary. Use `--dry-run` to rehearse before committing real results.
+binary. When the collector ships inside a component home, you can skip
+the explicit path: the host resolves the manifest or activation binary
+there instead. With `ESHU_COMPONENT_HOME` set, the host also re-reads
+`grants.json` on every claim and emission, so revocations land without
+a restart. Use `--dry-run` to rehearse before committing real results.
+
+A failed child run logs bounded stderr diagnostics on the failure line:
+byte counts, a truncation flag, the last redacted line, and any
+validated numeric figures — never raw child output. A 16 KiB tail ring
+caps how much stderr the host ever holds.
 
 ## What to watch
 
@@ -68,9 +78,11 @@ Logs are structured JSON written to stderr. Key event names:
 - `runtime.dryrun.compare`
 - `runtime.claim.failed`
 
-Child stderr is discarded by design, so collector error output does not
-appear in host logs. When a claim fails, inspect the logged failure
-event and run the collector binary directly to debug child-side errors.
+Child stderr is captured in a bounded 16 KiB tail ring, so the failure
+event carries redacted diagnostics (byte counts, the last redacted
+line, validated numeric figures) without raw child output. When a
+claim fails, inspect the logged failure event first, then run the
+collector binary directly to debug child-side errors.
 
 ## Troubleshooting
 
@@ -101,10 +113,11 @@ Look for `runtime.claim.failed` events in stderr logs:
 - **Invalid or oversize stdout:** A child that emits more than one JSON
   value or more than 4 MiB on stdout fails its claim.
 - **Protocol mismatch (every commit refused):** Confirm the collector
-  speaks single-call `collector-sdk/v1alpha1`. A `collector-sdk/v1alpha3`
-  collector such as `eshu-scanner-worker` is refused by the claim plane;
-  see the
-  [protocol boundary](contracts.md#protocol-boundary-v1alpha1-and-v1alpha3).
+  speaks the configured protocol. With the default `v1alpha1`, a paged
+  `collector-sdk/v1alpha3` collector such as `eshu-scanner-worker` is
+  refused by the claim plane; set `ESHU_EXTENSIONHOST_SDK_PROTOCOL` to
+  page instead. See the
+  [protocol boundary](contracts.md#protocol-boundary-v1alpha1-through-v1alpha4).
 - **Terminal vs. retryable failures:**
   - A denied producer grant fails terminal.
   - A terminally refused result carrier (a 4xx code invalid refusal,

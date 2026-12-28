@@ -84,7 +84,7 @@ curl http://127.0.0.1:8082/healthz   # {"status":"ok","mode":"dark",...}
 ```
 
 `"mode":"dark"` means the host is idle: claiming is disabled, which
-is the default. To actually claim work you need `--claims-enabled` (or `ESHU_EXTENSIONHOST_CUTOVER_ENABLED=1`)
+is the default. To actually claim work you need `--claims-enabled` (or `ESHU_EXTENSIONHOST_CUTOVER_ENABLED=true`)
 plus the environment in the configuration doc, including the path of
 the collector binary to run. `--dry-run` rehearses the enabled flow
 without committing results.

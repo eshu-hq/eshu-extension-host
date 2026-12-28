@@ -35,13 +35,20 @@ type ProcessRunner struct {
 	// StdoutLimit caps stdout bytes kept per call; <= 0 selects the
 	// contract default.
 	StdoutLimit int64
+	// StderrLimit caps stderr bytes kept for diagnostics per call;
+	// <= 0 selects DefaultStderrLimit. The capture is a bounded tail
+	// ring, so a chatty child cannot grow host memory without bound.
+	StderrLimit int64
 }
 
 // RunCollector writes contractJSON to the child stdin, reads bounded
 // stdout, strict-decodes exactly one JSON value, and returns the raw
 // result bytes. Output past the limit fails closed with a truncation
 // error; trailing data after the first JSON value is rejected; every
-// returned error is scrubbed of secret-looking values. Cancelling ctx
+// returned error is scrubbed of secret-looking values. Child stderr is
+// captured in a bounded tail ring and relayed on failure as structured
+// redacted diagnostics (byte counts, the last redacted line, validated
+// numeric figures) instead of being discarded silently. Cancelling ctx
 // kills the child and returns ctx.Err().
 func (r ProcessRunner) RunCollector(ctx context.Context, contractJSON []byte) ([]byte, error) {
 	if strings.TrimSpace(r.Path) == "" {
@@ -53,10 +60,8 @@ func (r ProcessRunner) RunCollector(ctx context.Context, contractJSON []byte) ([
 	// shell interpolation.
 	cmd := exec.CommandContext(ctx, r.Path, r.Args...)
 	cmd.Stdin = bytes.NewReader(contractJSON)
-	// Child stderr is discarded by design: error strings carry counts and
-	// knob names only, never child output bytes, so a chatty or hostile
-	// child cannot smuggle payload material into logs or failure rows.
-	cmd.Stderr = io.Discard
+	stderr := newRingBuffer(r.effectiveStderrLimit())
+	cmd.Stderr = stderr
 	stdout := newLimitedBuffer(r.effectiveLimit())
 	cmd.Stdout = stdout
 
@@ -64,7 +69,8 @@ func (r ProcessRunner) RunCollector(ctx context.Context, contractJSON []byte) ([
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New(redactSecrets(fmt.Sprintf("adapter process failed: %v", err)))
+		return nil, errors.New(redactSecrets(fmt.Sprintf("adapter process failed: %v (%s)",
+			err, stderrExcerpt(stderr.Bytes(), stderr.Truncated(), stderr.Total(), parseStderrFigures(stderr.Bytes())))))
 	}
 	if stdout.truncated {
 		return nil, fmt.Errorf(
@@ -83,6 +89,14 @@ func (r ProcessRunner) effectiveLimit() int64 {
 		return defaultStdoutLimit
 	}
 	return r.StdoutLimit
+}
+
+// effectiveStderrLimit resolves the stderr capture cap for one call.
+func (r ProcessRunner) effectiveStderrLimit() int64 {
+	if r.StderrLimit <= 0 {
+		return DefaultStderrLimit
+	}
+	return r.StderrLimit
 }
 
 // strictDecode validates exactly one JSON value and returns the raw bytes.

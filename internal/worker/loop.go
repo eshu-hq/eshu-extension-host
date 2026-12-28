@@ -15,15 +15,8 @@ import (
 	"time"
 
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
+	"github.com/eshu-hq/eshu-extension-host/internal/registry"
 )
-
-// extensionProtocolVersion is the collector SDK wire the bundled
-// artifact talks (collector-sdk/v1alpha1): the single-call contract the
-// saver commits. The artifact echoes the request version onto its
-// result, and the saver only commits the single-call versions —
-// asking with the paged version would fail every commit even for
-// complete, unpaged output. This literal must match both sides.
-const extensionProtocolVersion = "collector-sdk/v1alpha1"
 
 // childRequest is the full extension request handed to the collector
 // child on stdin. Field names mirror the in-tree extensionhost.Request
@@ -41,6 +34,11 @@ type childRequest struct {
 	// omitempty keeps the wire byte-identical when no config is
 	// wired, and the artifact owns the schema, never this host.
 	Config map[string]any `json:"config,omitempty"`
+	// Continuation carries the resume cursor on paged continuation
+	// calls only. It is absent on the first call (omitempty), which
+	// stays byte-identical to the legacy single-call request, so
+	// satellites that never paginate never observe it.
+	Continuation *pageContinuation `json:"continuation,omitempty"`
 }
 
 // childClaim is the claimed-epoch half of the child request. SourceSystem
@@ -133,6 +131,9 @@ func Loop(ctx context.Context, cfg Config, runner cutovercontract.Runner, plane 
 	}
 	if strings.TrimSpace(cfg.ScopeKind) == "" {
 		return errors.New("worker: scope kind is required")
+	}
+	if !registry.ValidSDKProtocol(cfg.protocolVersion()) {
+		return errors.New("worker: SDK protocol must be collector-sdk/v1alpha1 through v1alpha4")
 	}
 	if strings.TrimSpace(cfg.ConfigHandle) == "" {
 		return errors.New("worker: config handle is required")
@@ -247,7 +248,8 @@ const maxLoggedResultState = 64
 func serveOne(ctx context.Context, cfg Config, runner cutovercontract.Runner, plane cutovercontract.ClaimPlane, lease cutovercontract.Lease) {
 	done := make(chan struct{})
 	go heartbeatLoop(ctx, plane, lease, cfg.HeartbeatInterval, done)
-	result, runErr := runner.RunCollector(ctx, contractFor(cfg, lease))
+	contract := contractFor(cfg, lease)
+	result, runErr := runner.RunCollector(ctx, contract)
 	close(done)
 	if ctx.Err() != nil {
 		return
@@ -256,6 +258,30 @@ func serveOne(ctx context.Context, cfg Config, runner cutovercontract.Runner, pl
 		failClaim(ctx, cfg, plane, lease, failureFor(runErr, "collector_run", "retryable"))
 		return
 	}
+	assembled := result
+	if cfg.paged() {
+		paged, err := collectPages(ctx, cfg, runner, contract, result)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			failClaim(ctx, cfg, plane, lease, pageFailure(err))
+			return
+		}
+		assembled = paged
+	} else if hasPageEnvelope(result) {
+		failClaim(ctx, cfg, plane, lease, pageFailure(errors.New("worker: single-call result carries a page envelope but the runner does not page")))
+		return
+	}
+	// The live-grant recheck sits between the run and the routing: a
+	// grant revoked during execution fails this result closed before
+	// any commit call or state verdict. The denial wraps the seam
+	// sentinel, so the outcome partition routes it terminal.
+	if err := authorizeResultEmission(cfg, assembled); err != nil {
+		failClaim(ctx, cfg, plane, lease, failureFor(err, "emission_grant_check", "grant_denied"))
+		return
+	}
+	result = assembled
 	if parsed := parseSatelliteResult(result); parsed.State != completeResultState {
 		failClaim(ctx, cfg, plane, lease, satelliteFailure(parsed))
 		return
@@ -302,7 +328,7 @@ func heartbeatLoop(ctx context.Context, plane cutovercontract.ClaimPlane, lease 
 // closed with an empty object the adapter strict-decode rejects.
 func contractFor(cfg Config, lease cutovercontract.Lease) []byte {
 	raw, err := json.Marshal(childRequest{
-		ProtocolVersion: extensionProtocolVersion,
+		ProtocolVersion: cfg.protocolVersion(),
 		Claim: childClaim{
 			ComponentID:   cfg.ProducerID,
 			InstanceID:    cfg.CollectorInstanceID,
@@ -318,7 +344,7 @@ func contractFor(cfg Config, lease cutovercontract.Lease) []byte {
 			ConfigHandle:  cfg.ConfigHandle,
 		},
 		Contract: childContract{
-			ProtocolVersion: extensionProtocolVersion,
+			ProtocolVersion: cfg.protocolVersion(),
 			Facts:           []any{},
 		},
 		Config: cloneExtensionConfig(cfg.ExtensionConfig),

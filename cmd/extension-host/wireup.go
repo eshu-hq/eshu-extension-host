@@ -2,8 +2,8 @@
 // Copyright (c) 2026 eshu-hq
 
 // Cutover wiring for the extension-host binary: the
-// enabled claim flow behind --claims-enabled or
-// ESHU_EXTENSIONHOST_CUTOVER_ENABLED=1. It builds the worker config, the
+// enabled claim flow behind --claims-enabled or a Go true spelling of
+// ESHU_EXTENSIONHOST_CUTOVER_ENABLED. It builds the worker config, the
 // claim-plane client, and the collector runner from the environment, then
 // runs the worker loop until ctx ends. Every construction error is a
 // startup failure: nonzero exit with the offending variable named and no
@@ -20,46 +20,59 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/eshu-hq/eshu-extension-host/internal/adapter"
 	"github.com/eshu-hq/eshu-extension-host/internal/claimplane"
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
+	"github.com/eshu-hq/eshu-extension-host/internal/registry"
 	"github.com/eshu-hq/eshu-extension-host/internal/worker"
 )
 
 // Environment knobs the enabled flow reads beyond the worker's own
-// contract. The gate is boolean by construction: only "1" enables, empty
-// stays dark, anything else fails closed so a typo never ships an
-// unintended posture. The collector path names the child binary the
-// adapter executes per held claim; it is required whenever the gate is
-// open and is never derived silently.
+// contract. The gate is boolean by construction: a Go boolean spelling
+// enables or stays dark, blank stays dark, and anything else fails
+// closed so a typo never ships an unintended posture. The collector
+// path names the child binary the adapter executes per held claim; the
+// explicit path wins, the component home backs it up, and neither
+// resolving means startup fails closed instead of deriving silently.
 const (
 	envCutoverEnabled = "ESHU_EXTENSIONHOST_CUTOVER_ENABLED"
 	envCollectorPath  = "ESHU_EXTENSIONHOST_COLLECTOR_PATH"
+	envComponentHome  = "ESHU_COMPONENT_HOME"
 )
 
-// cutoverEnabledByEnv resolves the environment half of the cutover gate.
-// Only "1" enables; blank stays dark. Any other value is a startup error
-// naming the variable, never the value.
+// cutoverEnabledByEnv resolves the environment half of the cutover gate
+// with the standard Go boolean spellings (strconv.ParseBool): "1",
+// "t", "true" (any case) enable; blank, "0", "f", "false" (any case)
+// stay dark. Any other value is a startup error naming the variable,
+// never the value, so a Helm chart rendering "true" boots cleanly while
+// a typo still fails closed.
 func cutoverEnabledByEnv(getenv func(string) string) (bool, error) {
 	raw := strings.TrimSpace(getenv(envCutoverEnabled))
-	switch raw {
-	case "":
+	if raw == "" {
 		return false, nil
-	case "1":
-		return true, nil
-	default:
-		return false, fmt.Errorf("%s must be \"1\" or unset", envCutoverEnabled)
 	}
+	enabled, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s must be a Go boolean spelling (1, t, true, 0, f, false) or unset", envCutoverEnabled)
+	}
+	return enabled, nil
 }
 
 // newClaimPlaneClient builds the production claim-plane client from the
 // worker wiring: the producer pin authorizes grants, the dedicated
 // instance knob feeds the plane's (kind, instance) match key, and the
-// scopes declare the claimed kinds. One constructor serves runEnabled and
-// the composition test alike, so the tested wiring is the shipped wiring.
+// scopes declare the claimed kinds. The grant source follows the
+// component home: when ESHU_COMPONENT_HOME is set the client re-reads
+// the on-disk grants on every call so a revocation lands without a
+// restart; when it is unset the in-memory static grant keeps the
+// original fixed-deployment behavior. One constructor serves runEnabled
+// and the composition test alike, so the tested wiring is the shipped
+// wiring.
 func newClaimPlaneClient(wcfg worker.Config) (*claimplane.Client, error) {
 	return claimplane.NewClient(claimplane.Config{
 		BaseURL:             wcfg.ClaimPlaneURL,
@@ -68,8 +81,71 @@ func newClaimPlaneClient(wcfg worker.Config) (*claimplane.Client, error) {
 		CollectorInstanceID: wcfg.CollectorInstanceID,
 		Scopes:              []string{wcfg.Scopes},
 		LeaseDuration:       wcfg.LeaseTTL,
-		Grants:              &claimplane.StaticGrants{Grants: []claimplane.Grant{{ProducerID: wcfg.ProducerID}}},
+		Grants:              grantSourceFor(wcfg.ProducerID),
 	})
+}
+
+// grantSourceFor selects the live grant source for one holder. A
+// configured component home returns the file-backed re-reader; an
+// unset home keeps the static in-memory grant, preserving the original
+// fixed-deployment behavior byte-for-byte.
+func grantSourceFor(producerID string) claimplane.GrantSource {
+	if home := strings.TrimSpace(os.Getenv(envComponentHome)); home != "" {
+		return registry.FileGrants{Home: home, ProducerID: producerID}
+	}
+	return &claimplane.StaticGrants{Grants: []claimplane.Grant{{ProducerID: producerID}}}
+}
+
+// resolveCollectorPath resolves the child binary for one enabled run.
+// The explicit ESHU_EXTENSIONHOST_COLLECTOR_PATH wins when set; otherwise
+// a configured ESHU_COMPONENT_HOME backs it up through the component
+// manifest and its well-known binary names. Either route must resolve
+// to an executable file, and neither resolving is a startup error naming
+// the knobs, never any path contents.
+func resolveCollectorPath(getenv func(string) string) (string, error) {
+	if explicit := strings.TrimSpace(getenv(envCollectorPath)); explicit != "" {
+		if err := checkExecutable(explicit); err != nil {
+			return "", fmt.Errorf("%s is not an executable file: %w", envCollectorPath, err)
+		}
+		return explicit, nil
+	}
+	home := strings.TrimSpace(getenv(envComponentHome))
+	if home == "" {
+		return "", fmt.Errorf("%s is required: the collector child binary is never derived silently", envCollectorPath)
+	}
+	resolved, err := registry.ResolveCollectorBinary(home)
+	if err != nil {
+		return "", fmt.Errorf("%s or a component-home collector binary is required: %w", envCollectorPath, err)
+	}
+	return resolved, nil
+}
+
+// checkExecutable fails closed unless path names an executable regular
+// file. A bare command name (no separator) resolves through PATH, so
+// rehearsal configs can keep pointing at "sh"; anything with a
+// separator names a file directly. Directories, missing files, and
+// non-executable files all refuse; the error carries the reason only,
+// never file contents.
+func checkExecutable(path string) error {
+	resolved := path
+	if !strings.ContainsAny(path, `/\`) {
+		found, err := exec.LookPath(path)
+		if err != nil {
+			return err
+		}
+		resolved = found
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return fmt.Errorf("path is a directory")
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		return fmt.Errorf("file is not executable")
+	}
+	return nil
 }
 
 // Committer is the outcome half of the claim-plane seam: commit a held
@@ -186,14 +262,13 @@ func runEnabled(ctx context.Context, cfg serverConfig, logger *slog.Logger, stde
 			"event_name", "runtime.startup.failed", "error", err)
 		return 1
 	}
-	collectorPath := strings.TrimSpace(os.Getenv(envCollectorPath))
-	if collectorPath == "" {
+	collectorPath, err := resolveCollectorPath(os.Getenv)
+	if err != nil {
 		logger.Error("collector path invalid, failing closed",
-			"event_name", "runtime.startup.failed",
-			"error", fmt.Errorf("%s is required: the collector child binary is never derived silently", envCollectorPath))
+			"event_name", "runtime.startup.failed", "error", err)
 		return 1
 	}
-	runner := adapter.ProcessRunner{Path: collectorPath}
+	runner := adapter.ProcessRunner{Path: collectorPath, StderrLimit: adapter.DefaultStderrLimit}
 	var committer Committer = plane
 	if cfg.dryRun {
 		committer = newCompareSink(plane, stderr)

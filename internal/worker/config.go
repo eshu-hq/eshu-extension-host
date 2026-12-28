@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/eshu-hq/eshu-extension-host/internal/registry"
 )
 
 // Environment knobs mirror the in-tree worker names
@@ -32,6 +34,9 @@ const (
 	envPollInterval     = "ESHU_COMPONENT_COLLECTOR_POLL_INTERVAL"
 	envLeaseTTL         = "ESHU_COMPONENT_COLLECTOR_CLAIM_LEASE_TTL"
 	envClaimMaxAttempts = "ESHU_COMPONENT_COLLECTOR_CLAIM_MAX_ATTEMPTS"
+	envSDKProtocol      = "ESHU_EXTENSIONHOST_SDK_PROTOCOL"
+	envMaxPagesKnob     = "ESHU_EXTENSIONHOST_MAX_RESULT_PAGES"
+	envComponentHome    = "ESHU_COMPONENT_HOME"
 )
 
 // Defaults mirror the in-tree fallbacks: the component scope kind, a
@@ -50,6 +55,13 @@ const (
 // so the extracted host and the in-tree runners exhaust a claim on
 // the same attempt.
 const DefaultClaimMaxAttempts = 10
+
+// DefaultMaxResultPages bounds how many collector calls one claim may
+// reassemble. It mirrors the in-tree DefaultMaxResultPages (64): a 93
+// MB result needs about 24 pages at the 4 MiB stdout bound, so 64
+// leaves headroom while a runaway satellite cannot hold a claim past
+// its deadline one page at a time.
+const DefaultMaxResultPages = 64
 
 // Config is the enabled-flow worker wiring. Every field but Logger
 // and Clock comes from the environment via ConfigFromEnv; Loop trusts
@@ -108,6 +120,24 @@ type Config struct {
 	// to terminal instead of requeueing. Non-positive selects
 	// DefaultClaimMaxAttempts.
 	MaxAttempts int
+	// SDKProtocol is the collector SDK wire version rendered into each
+	// child request (collector-sdk/v1alpha1 through v1alpha4).
+	// v1alpha1 is the single-call default and stays byte-identical;
+	// v1alpha2 through v1alpha4 run the paged continuation loop.
+	// Resolved by ConfigFromEnv from the explicit knob with the
+	// component manifest as backup; hand-built Configs carry it
+	// directly and Loop rejects unknown spellings at entry.
+	SDKProtocol string
+	// MaxResultPages bounds how many collector calls one claim may
+	// reassemble on the paged protocols. Non-positive selects
+	// DefaultMaxResultPages.
+	MaxResultPages int
+	// ComponentHome is the component home holding grants.json and the
+	// component manifest. When set, every emission re-reads the live
+	// on-disk grants and a revocation fails the next claim result
+	// closed; when unset the host keeps its original holder-level
+	// behavior. Set from ESHU_COMPONENT_HOME, never from flags.
+	ComponentHome string
 	// Logger receives claim outcome lines. See the Config doc: set by
 	// the host process, never from the environment.
 	Logger *slog.Logger
@@ -184,6 +214,15 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	componentHome := strings.TrimSpace(getenv(envComponentHome))
+	sdkProtocol, err := registry.SDKProtocolFor(strings.TrimSpace(getenv(envSDKProtocol)), componentHome)
+	if err != nil {
+		return Config{}, err
+	}
+	maxPages, err := envMaxResultPages(getenv)
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
 		ProducerID:          producerID,
 		ProducerVersion:     producerVersion,
@@ -197,6 +236,9 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		LeaseTTL:            leaseTTL,
 		HeartbeatInterval:   leaseTTL / 3,
 		MaxAttempts:         maxAttempts,
+		SDKProtocol:         sdkProtocol,
+		MaxResultPages:      maxPages,
+		ComponentHome:       componentHome,
 	}, nil
 }
 
@@ -214,6 +256,46 @@ func envMaxAttempts(getenv func(string) string) (int, error) {
 		return 0, fmt.Errorf("%s must be a positive integer", envClaimMaxAttempts)
 	}
 	return value, nil
+}
+
+// envMaxResultPages resolves the optional page-bound knob: blank
+// selects the zero value (the default page bound applies at use), a
+// present value must parse as a positive integer. The error names the
+// variable only, never the value.
+func envMaxResultPages(getenv func(string) string) (int, error) {
+	raw := strings.TrimSpace(getenv(envMaxPagesKnob))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", envMaxPagesKnob)
+	}
+	return value, nil
+}
+
+// protocolVersion renders the SDK wire version for one child request.
+// Blank selects the single-call v1alpha1 default, so hand-built Configs
+// that predate the paged protocols keep their exact wire bytes.
+func (c Config) protocolVersion() string {
+	if strings.TrimSpace(c.SDKProtocol) == "" {
+		return registry.SDKProtocolV1Alpha1
+	}
+	return strings.TrimSpace(c.SDKProtocol)
+}
+
+// paged reports whether the configured protocol runs the paged
+// continuation loop. Blank (the v1alpha1 default) stays single-shot.
+func (c Config) paged() bool {
+	return registry.PagedProtocol(c.protocolVersion())
+}
+
+// effectiveMaxPages resolves the page bound for one paged claim.
+func (c Config) effectiveMaxPages() int {
+	if c.MaxResultPages > 0 {
+		return c.MaxResultPages
+	}
+	return DefaultMaxResultPages
 }
 
 // loadExtensionConfig reads the opaque extension config object from

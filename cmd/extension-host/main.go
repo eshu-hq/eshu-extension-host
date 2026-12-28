@@ -52,7 +52,7 @@ func newFlagSet() *flagValues {
 		set:           fs,
 		adminListen:   fs.String("admin-listen", defaultAdminListen, "admin listen address (health, readiness, metrics)"),
 		showVersion:   fs.Bool("version", false, "print the stamped build version and exit"),
-		claimsEnabled: fs.Bool("claims-enabled", false, "run the cutover worker loop (or ESHU_EXTENSIONHOST_CUTOVER_ENABLED=1)"),
+		claimsEnabled: fs.Bool("claims-enabled", false, "run the cutover worker loop (or ESHU_EXTENSIONHOST_CUTOVER_ENABLED=true)"),
 		dryRun:        fs.Bool("dry-run", false, "with claims enabled, shadow commits: log result shape, never Complete"),
 	}
 	return fv
@@ -80,7 +80,7 @@ func parseFlags(args []string) (serverConfig, error) {
 	}
 	cfg.claimsEnabled = *fv.claimsEnabled || envOn
 	if cfg.dryRun && !cfg.claimsEnabled {
-		return serverConfig{}, fmt.Errorf("dry-run requires claims-enabled (--claims-enabled or %s=1)", envCutoverEnabled)
+		return serverConfig{}, fmt.Errorf("dry-run requires claims-enabled (--claims-enabled or %s=true)", envCutoverEnabled)
 	}
 	return cfg, nil
 }
