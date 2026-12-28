@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 eshu-hq
 
-// Cutover wiring for the extension-host binary (eshu-hq/eshu#8877): the
+// Cutover wiring for the extension-host binary: the
 // enabled claim flow behind --claims-enabled or
 // ESHU_EXTENSIONHOST_CUTOVER_ENABLED=1. It builds the worker config, the
 // claim-plane client, and the collector runner from the environment, then

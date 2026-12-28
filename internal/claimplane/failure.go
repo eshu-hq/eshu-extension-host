@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 eshu-hq
 
-// Failure-detail sanitization for the two fail outcomes (issue #33).
+// Failure-detail sanitization for the two fail outcomes.
 // Class and Message can originate in untrusted satellite JSON, so every
 // field is reduced to a bounded, safe shape here, at the one place
 // that stamps it onto the wire — never by trusting the caller.

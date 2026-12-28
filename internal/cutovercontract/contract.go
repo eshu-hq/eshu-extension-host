@@ -1,16 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 eshu-hq
 
-// Package cutovercontract pins the seam between the worker loop and its
-// two collaborators: the adapter runner (child process over stdio) and
-// the claim-plane client (claim/lease/heartbeat/commit over HTTP).
-//
-// The shapes mirror the in-tree behavior the Leaf 1 cutover client
-// speaks (eshu go/cmd/collector-component-extension, PREP §5), reduced
-// to stdlib-only JSON: this module keeps no SDK dependency by design,
-// so wire values cross the seam as raw JSON with explicit byte limits.
-// Later lanes implement both sides; the worker loop depends only on
-// these interfaces.
 package cutovercontract
 
 import (
@@ -27,7 +17,7 @@ const DefaultStdoutLimit int64 = 4 << 20
 // DefaultCommitResultBytes caps one commit's result payload. It pairs
 // with the adapter stdout bound: results the producer legally emits
 // must pass, so the cap never shrinks below what the adapter may write.
-// It mirrors workflowv1.MaxCommitResultBytes (eshu-workflow@v0.2.0
+// It mirrors workflowv1.MaxCommitResultBytes (eshu-workflow workflow.v1
 // workflowv1/commit.go) so the two sides cannot drift.
 const DefaultCommitResultBytes = 4 << 20
 
@@ -143,7 +133,7 @@ type FailureDetail struct {
 
 // ClaimMutation carries one fenced lifecycle mutation: the epoch the
 // plane must move. It mirrors workflowv1.ClaimMutation field-for-field
-// (eshu-workflow@v0.2.0 workflowv1/claim.go:42): work_item_id, claim_id,
+// (eshu-workflow workflow.v1 workflowv1/claim.go:42): work_item_id, claim_id,
 // fencing_token, owner_id, observed_at, lease_duration_ns, plus the
 // optional failure telemetry (failure_class, failure_message,
 // failure_operation, failure_status_code, failure_terminal, visible_at)

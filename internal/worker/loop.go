@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 eshu-hq
 
-// Package worker runs the enabled-flow claim loop: poll the plane,
-// execute one collector call per held claim, and report the outcome.
-// It depends only on the cutovercontract seam (Runner for the child
-// process, ClaimPlane for the remote plane), never on a concrete
-// adapter or plane client; both sides bind in a later lane.
 package worker
 
 import (
@@ -100,11 +95,10 @@ type childContract struct {
 //
 // Outcomes partition on the run result: a complete-state success commits
 // the verbatim result and then completes the state-only claim, so the
-// single-call lane takes only complete results (issue #25); a
+// single-call lane takes only complete results; a
 // successful run with the exact terminal state fails the claim
-// terminal before any commit call (issue #33 deliberately routes the
-// satellite's own terminal verdict terminal instead of requeueing
-// it), and any other non-complete state fails retryable with
+// terminal before any commit call (routing the satellite's own
+// terminal verdict terminal instead of requeueing it), and any other non-complete state fails retryable with
 // exponential backoff; a run error fails the claim retryable with
 // backoff; a commit failure fails per the same classifier without ever
 // completing, so only the commit ack moves the epoch. A grant denial —
@@ -223,8 +217,8 @@ func newClaimID() string {
 // in-tree host commits): every other state — retryable, unchanged,
 // partial, missing, or unreadable — routes to the retryable claim
 // outcome before any commit call, so the core gate never sees a
-// carrier it must refuse terminally (issue #25). The exact terminal
-// state is the one deliberate exception (issue #33): it routes to
+// carrier it must refuse terminally. The exact terminal
+// state is the one deliberate exception: it routes to
 // FailTerminal, still before any commit call. This commit gate is
 // never widened: a non-complete result is misrouted, not wrongly
 // gated — only its fail route changed.
