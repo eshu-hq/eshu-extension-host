@@ -26,7 +26,7 @@ curl http://127.0.0.1:8082/metrics
 and `/metrics` reports `extension_host_claims_enabled 0`.
 
 To claim and run work, open the cutover gate with `--claims-enabled` (or
-`ESHU_EXTENSIONHOST_CUTOVER_ENABLED=1`) and supply the required
+`ESHU_EXTENSIONHOST_CUTOVER_ENABLED=true`) and supply the required
 enabled-mode environment variables below, including the path to the
 collector binary:
 
@@ -59,13 +59,16 @@ is a startup error, not a silent no-op.
 ## The cutover gate
 
 Claiming turns on in two ways: pass `--claims-enabled`, or set
-`ESHU_EXTENSIONHOST_CUTOVER_ENABLED=1`. Any other non-empty value for
-that variable (such as `true`, `yes`, or `0`) fails at startup.
+`ESHU_EXTENSIONHOST_CUTOVER_ENABLED` to exactly one of the
+`strconv.ParseBool` true spellings (`1`, `t`, `T`, `TRUE`, `true`,
+`True`). Blank, `0`, `f`, `F`, `FALSE`, `false`, or `False` stay dark.
+Any other spelling (such as `yes` or `2`) fails at startup, naming the
+variable but never its value.
 
-Note one sharp edge: `--claims-enabled=false` does not override
-`ESHU_EXTENSIONHOST_CUTOVER_ENABLED=1`. If the environment variable is
-`1`, claims stay on. Check `/healthz` whenever you need to confirm the
-active mode.
+Note one sharp edge: `--claims-enabled=false` does not override a
+true-valued `ESHU_EXTENSIONHOST_CUTOVER_ENABLED`. If the environment
+variable enables, claims stay on. Check `/healthz` whenever you need
+to confirm the active mode.
 
 ## Environment for the enabled path
 
@@ -75,8 +78,9 @@ mode (`"mode":"dark"`).
 
 | Variable | Required | What it does |
 |---|---|---|
-| `ESHU_EXTENSIONHOST_CUTOVER_ENABLED` | No | Exactly `1` turns claims on |
-| `ESHU_EXTENSIONHOST_COLLECTOR_PATH` | Yes, when enabled | Collector binary to run per claim |
+| `ESHU_EXTENSIONHOST_CUTOVER_ENABLED` | No | A Go true spelling (`1`, `t`, `true`) turns claims on |
+| `ESHU_EXTENSIONHOST_COLLECTOR_PATH` | Yes, when enabled, unless the component home resolves one | Collector binary to run per claim (wins over the component home) |
+| `ESHU_COMPONENT_HOME` | No | Component home holding `grants.json`, `manifest.json`, and `activation.json`; enables live grant re-reads and backs up collector resolution |
 | `ESHU_EXTENSIONHOST_CUTOVER_PRODUCER_ID` | Yes, when enabled | Producer identity checked against grants |
 | `ESHU_EXTENSIONHOST_CUTOVER_PRODUCER_VERSION` | Yes, when enabled | Producer version (checked as set, not sent) |
 | `ESHU_COMPONENT_COLLECTOR_INSTANCE_ID` | Yes, when enabled | Instance half of the claim match, never derived from the producer id |
@@ -87,9 +91,35 @@ mode (`"mode":"dark"`).
 | `ESHU_COMPONENT_COLLECTOR_POLL_INTERVAL` | No, default `1s` | Wait between empty polls |
 | `ESHU_COMPONENT_COLLECTOR_CLAIM_LEASE_TTL` | No, default `60s` | Requested lease length; heartbeat interval is one third of it |
 | `ESHU_COMPONENT_COLLECTOR_CLAIM_MAX_ATTEMPTS` | No, default `10` | Attempt budget: a retryable failure at this attempt goes terminal instead of requeueing |
+| `ESHU_EXTENSIONHOST_SDK_PROTOCOL` | No, default `collector-sdk/v1alpha1` | Child wire version (`v1alpha1`–`v1alpha4`); `v1alpha2`+ runs the paged continuation loop; the component manifest backs up a blank knob |
+| `ESHU_EXTENSIONHOST_MAX_RESULT_PAGES` | No, default `64` | Page bound for one paged claim; breaching it fails the claim terminal |
 
 Notes on specific variables:
 
+- **Collector binary resolution:** `ESHU_EXTENSIONHOST_COLLECTOR_PATH`
+  wins when set and must name an executable file (a bare command name
+  resolves through `PATH`). Otherwise the host resolves inside
+  `ESHU_COMPONENT_HOME`: the activation override first, the manifest
+  `collectorBinary` second, then `collector`, `bin/collector`, and
+  `bin/component-collector`. Absolute manifest paths and parent
+  escapes refuse; neither source resolving fails startup.
+- **Component home and live grants:** with `ESHU_COMPONENT_HOME` set,
+  the host re-reads `<home>/grants.json` on every claim and on every
+  emission, so a revocation written mid-run fails the next result
+  terminal with no commit. Unreadable or corrupt grants deny, never
+  allow. A fact-free result still passes an unreadable grant set. With
+  the home unset, the host keeps its original static-grant behavior.
+  The home's `manifest.json` (`sdkProtocol`, `collectorBinary`) and
+  `activation.json` (`collector_binary`) back up the SDK protocol and
+  collector resolution above.
+- **SDK protocol:** `v1alpha1` stays single-call with byte-identical
+  wire bytes. `v1alpha2` through `v1alpha4` run the paged continuation
+  loop: the host re-invokes the child with the resume cursor until a
+  final page closes the stream (at most `ESHU_EXTENSIONHOST_MAX_RESULT_PAGES`
+  pages), then commits the reassembled facts and statuses. Framing
+  violations (skipped indexes, drifting totals, short assemblies) fail
+  terminal. A `v1alpha1` answer carrying a page envelope fails terminal
+  the same way, since the single-call lane cannot fetch later pages.
 - **Producer identity and version:** `ESHU_EXTENSIONHOST_CUTOVER_PRODUCER_ID`
   and `ESHU_EXTENSIONHOST_CUTOVER_PRODUCER_VERSION` identify the fact
   producer for grant evaluation. The version is required at startup even

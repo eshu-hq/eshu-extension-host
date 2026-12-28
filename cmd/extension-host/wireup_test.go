@@ -3,7 +3,8 @@
 
 // Cutover-gate acceptance for the extension-host binary
 // (eshu-hq/eshu#8877): the worker loop stays dark by default and runs
-// only behind --claims-enabled or ESHU_EXTENSIONHOST_CUTOVER_ENABLED=1,
+// only behind --claims-enabled or a Go true spelling of
+// ESHU_EXTENSIONHOST_CUTOVER_ENABLED,
 // with --dry-run replacing the commit step by a compare sink.
 package main
 
@@ -37,7 +38,8 @@ func TestCutoverGateMatrix(t *testing.T) {
 	}{
 		{"dark by default", "", nil, false},
 		{"flag enables without env", "", []string{"--claims-enabled"}, true},
-		{"env enables without flag", "1", nil, true},
+		{"env 1 enables without flag", "1", nil, true},
+		{"env true enables without flag", "true", nil, true},
 		{"flag and env agree", "1", []string{"--claims-enabled"}, true},
 		{"explicit false flag with env still enables", "1", []string{"--claims-enabled=false"}, true},
 	}
@@ -55,12 +57,43 @@ func TestCutoverGateMatrix(t *testing.T) {
 	}
 }
 
+// TestCutoverGateBoolSpellings pins the standard Go boolean spellings
+// (strconv.ParseBool, mirroring the in-tree cutover gate): every true
+// spelling enables, every false spelling stays dark. A Helm chart
+// rendering "true" boots cleanly; only an unrecognized spelling fails.
+func TestCutoverGateBoolSpellings(t *testing.T) {
+	for _, raw := range []string{"1", "t", "T", "true", "TRUE", "True", "  true  "} {
+		t.Run("true/"+raw, func(t *testing.T) {
+			if enabled, err := cutoverEnabledByEnv(func(string) string { return raw }); err != nil || !enabled {
+				t.Fatalf("cutoverEnabledByEnv(%q) = %v/%v, want true/nil", raw, enabled, err)
+			}
+		})
+	}
+	for _, raw := range []string{"", "   ", "0", "f", "F", "false", "FALSE", "False", "  0  "} {
+		t.Run("false/"+raw, func(t *testing.T) {
+			if enabled, err := cutoverEnabledByEnv(func(string) string { return raw }); err != nil || enabled {
+				t.Fatalf("cutoverEnabledByEnv(%q) = %v/%v, want false/nil", raw, enabled, err)
+			}
+		})
+	}
+}
+
 func TestCutoverEnvRejectsGarbage(t *testing.T) {
-	t.Setenv("ESHU_EXTENSIONHOST_CUTOVER_ENABLED", "true")
-	if _, err := parseFlags(nil); err == nil {
-		t.Fatal("parseFlags with ESHU_EXTENSIONHOST_CUTOVER_ENABLED=true = nil error, want fail-closed naming the variable")
-	} else if !strings.Contains(err.Error(), "ESHU_EXTENSIONHOST_CUTOVER_ENABLED") {
-		t.Fatalf("error %q does not name the variable", err)
+	secret := "bogus-value-xyz-9f8"
+	for _, raw := range []string{"yes", "no", "on", "off", "2", "1.0", "tru", secret} {
+		t.Run(raw, func(t *testing.T) {
+			t.Setenv("ESHU_EXTENSIONHOST_CUTOVER_ENABLED", raw)
+			_, err := parseFlags(nil)
+			if err == nil {
+				t.Fatalf("parseFlags with ESHU_EXTENSIONHOST_CUTOVER_ENABLED=%q = nil error, want fail-closed", raw)
+			}
+			if !strings.Contains(err.Error(), "ESHU_EXTENSIONHOST_CUTOVER_ENABLED") {
+				t.Fatalf("error %q does not name the variable", err)
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("error %q leaks the configured value", err)
+			}
+		})
 	}
 }
 

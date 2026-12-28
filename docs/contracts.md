@@ -26,7 +26,9 @@ text versions.
    one third of the configured lease TTL.
 4. Read stdout with a 4 MiB cap. The output must be exactly one JSON
    value. Trailing data or output over 4 MiB fails the claim. Child
-   stderr is discarded.
+   stderr is captured in a bounded 16 KiB tail ring: on failure the
+   error carries redacted diagnostics (byte counts, the last redacted
+   line, validated numeric figures), never raw child bytes.
 5. Handle the outcome:
    - When the result state is complete, commit the result bytes
      unchanged, then complete the claim.
@@ -55,19 +57,24 @@ Data in is claims from the claim plane. Data out is the collector's
 result bytes committed unchanged, plus structured JSON log lines on
 stderr. The host never edits a collector result.
 
-## Protocol boundary: `v1alpha1` and `v1alpha3`
+## Protocol boundary: `v1alpha1` through `v1alpha4`
 
-The collector SDK wire protocol has more than one version, and this host
-speaks exactly one of them.
+The collector SDK wire protocol has more than one version. This host
+defaults to single-call `collector-sdk/v1alpha1` and pages on opt-in.
 
-- **This host speaks single-call `collector-sdk/v1alpha1`.** Each child
+- **Default: single-call `collector-sdk/v1alpha1`.** Each child
   request carries `protocol_version` `collector-sdk/v1alpha1` and the
-  host expects one complete result back. The version literal lives in
-  `internal/worker/loop.go`.
-- **`collector-sdk/v1alpha3` is paginated.** A `v1alpha3` collector such
-  as `eshu-scanner-worker` returns its result as pages on stdout. Eshu
-  core's built-in extension host invokes it; this standalone host does
-  not.
+  host expects one complete result back. The version renders from
+  `Config.protocolVersion` in `internal/worker/`.
+- **Opt-in: paged `collector-sdk/v1alpha2`/`v1alpha3`/`v1alpha4`.**
+  Set `ESHU_EXTENSIONHOST_SDK_PROTOCOL` (or the component manifest
+  `runtime.sdkProtocol`) to page. The host re-invokes the child with
+  the resume cursor (`cursor`, `continuation_token`, or
+  `next_page_token`; `more` or `has_more`) until a final page closes
+  the stream, bounded by `ESHU_EXTENSIONHOST_MAX_RESULT_PAGES` (64 by
+  default), then commits the reassembled facts and statuses. Only the
+  first call is byte-identical to the single-call request; resumed
+  calls add a `continuation` key.
 - **The claim plane enforces the split.** Its single-call commit refuses
   a `v1alpha3` result. The live probe in
   [`internal/worker/testdata/plane-version-probe.json`](../internal/worker/testdata/plane-version-probe.json)
@@ -75,9 +82,11 @@ speaks exactly one of them.
   a single-call version`) alongside a `v1alpha1` result that passes the
   same check.
 
-Operationally: do not set `ESHU_EXTENSIONHOST_COLLECTOR_PATH` to
-`eshu-scanner-worker`. Every commit will be refused. Run scanner workers
-through Eshu core, and run `v1alpha1` collectors under this host.
+Operationally: a paged collector such as `eshu-scanner-worker` runs
+under this host only with its matching `ESHU_EXTENSIONHOST_SDK_PROTOCOL`
+set; with the default `v1alpha1`, every paged commit is refused. Run
+`v1alpha1` collectors under this host by default, and set the protocol
+explicitly for paged ones.
 
 Code pointers: `internal/cutovercontract/contract.go` holds the claim
 and runner interfaces, and `internal/adapter/runner.go` implements the
