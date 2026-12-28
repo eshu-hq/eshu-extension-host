@@ -24,7 +24,7 @@ const (
 	// wantReusableUses is the pinned go-collector-ci v3 merge commit, never
 	// a mutable tag. Tests that reason about reusable behavior derive from
 	// this pin, so moving it requires re-verifying the upstream body.
-	wantReusableUses = "eshu-hq/.github/.github/workflows/go-collector-ci.yml@b50ea60e13ea3714eee23518b924b89858f4ca4e"
+	wantReusableUses = "eshu-hq/.github/.github/workflows/go-collector-ci.yml@fecda785da16a7f265ee1cde2752434ca263118e"
 
 	wantGolangciLintVersion = "v2.13.0"
 )
