@@ -17,7 +17,7 @@
 # github-actions proposes bumps, weekly grouped):
 #   actions/checkout v7.0.1              3d3c42e5aac5ba805825da76410c181273ba90b1
 #   dorny/paths-filter v4                ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d
-#   eshu-hq/.github v3                   b50ea60e13ea3714eee23518b924b89858f4ca4e
+#   eshu-hq/.github v3                   fecda785da16a7f265ee1cde2752434ca263118e
 # Go tools (passed as inputs; hash-verified by the toolchain on install):
 #   golangci-lint v2.13.0 (config in .golangci.yml)
 #   govulncheck v1.9.0, run with -scan package (Go 1.26 SSA-safe)
@@ -123,7 +123,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: eshu-hq/.github/.github/workflows/go-collector-ci.yml@b50ea60e13ea3714eee23518b924b89858f4ca4e # v3
+    uses: eshu-hq/.github/.github/workflows/go-collector-ci.yml@fecda785da16a7f265ee1cde2752434ca263118e # v3
     with:
       module: extension-host
       go-version-file: go.mod
