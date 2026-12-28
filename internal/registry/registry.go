@@ -150,8 +150,10 @@ func authorizeProducer(grants []Grant, producerID string, now time.Time) (bool, 
 }
 
 // EmissionFact is one emitted fact the per-emission recheck evaluates:
-// its kind and schema version. Kinds no grant names need no grant and
-// always pass; every named kind must clear the full gate below.
+// its kind and schema version. Every fact with a non-empty kind must
+// clear the full gate below: an absent grant, an empty grant set, or a
+// grant that fails any gate denies fail-closed, so nothing emits under
+// a missing authorization.
 type EmissionFact struct {
 	Kind          string
 	SchemaVersion string
@@ -183,18 +185,17 @@ func AuthorizeEmission(grants []Grant, readErr error, producerID, version string
 
 // classifyEmission returns ReasonGranted when the grants authorize one
 // emission, else the single deny reason. It mirrors the in-tree
-// component.ClassifyEmission predicate-for-predicate, except the
-// core-owned gate: without the facts package, a kind is governed when
-// any grant names it. A deny names the furthest gate a matching grant
-// cleared: no grant for the producer, version, and kind; every match
-// revoked; every unrevoked match expired; a live match whose scope the
-// declared scopes do not carry; or a live in-scope match that does not
-// cover the schema version.
+// component.ClassifyEmission predicate-for-predicate, except the grant
+// set under evaluation is the whole authorization: every non-empty
+// kind is governed, so a kind no grant names denies with
+// ReasonNoMatchingGrant instead of passing ungoverned. A deny names
+// the furthest gate a matching grant cleared: no grant for the
+// producer, version, and kind; every match revoked; every unrevoked
+// match expired; a live match whose scope the declared scopes do not
+// carry; or a live in-scope match that does not cover the schema
+// version.
 func classifyEmission(grants []Grant, producerID, version, kind, schemaVersion string, scopes []string, now time.Time) string {
 	kind = strings.TrimSpace(kind)
-	if !governedByGrants(grants, kind) {
-		return ReasonGranted
-	}
 	normalized := normalizeVersion(version)
 	var matched, unrevoked, live, inScope bool
 	for _, grant := range grants {
@@ -231,21 +232,6 @@ func classifyEmission(grants []Grant, producerID, version, kind, schemaVersion s
 	default:
 		return ReasonSchemaNotCovered
 	}
-}
-
-// governedByGrants reports whether any grant names the kind. Grant-named
-// kinds are the governed set: the host cannot consult the core fact-kind
-// table, so the published authorizations define what needs one.
-func governedByGrants(grants []Grant, kind string) bool {
-	if strings.TrimSpace(kind) == "" {
-		return false
-	}
-	for _, grant := range grants {
-		if grant.Kind == kind {
-			return true
-		}
-	}
-	return false
 }
 
 // scopeDeclared reports whether scope is one of the declared scopes.

@@ -145,11 +145,6 @@ func TestAuthorizeEmission(t *testing.T) {
 	if err := AuthorizeEmission([]Grant{grant}, nil, "producer-1", "0.1.0", facts, scopes, testNow); err != nil {
 		t.Fatalf("AuthorizeEmission unprefixed version error = %v, want allow", err)
 	}
-	// Ungoverned kinds (no grant names them) need no grant.
-	if err := AuthorizeEmission([]Grant{grant}, nil, "producer-1", "v0.1.0",
-		[]EmissionFact{{Kind: "custom.widget", SchemaVersion: "v9"}}, scopes, testNow); err != nil {
-		t.Fatalf("AuthorizeEmission ungoverned kind error = %v, want allow", err)
-	}
 	// An unreadable grant set still passes a fact-free result: nothing
 	// emitted needs no authorization.
 	if err := AuthorizeEmission(nil, errGrantsUnreadable, "producer-1", "v0.1.0", nil, scopes, testNow); err != nil {
@@ -177,6 +172,9 @@ func TestAuthorizeEmissionDenies(t *testing.T) {
 		{"expired", []Grant{func() Grant { g := grant; g.ExpiresAt = testNow.Add(-time.Minute); return g }()}, nil, "producer-1", "v0.1.0", scopes, facts, ReasonExpired},
 		{"scope mismatch", []Grant{grant}, nil, "producer-1", "v0.1.0", []string{"scope-9"}, facts, ReasonScopeMismatch},
 		{"schema not covered", []Grant{grant}, nil, "producer-1", "v0.1.0", scopes, []EmissionFact{{Kind: "aws.ec2.instance", SchemaVersion: "v2"}}, ReasonSchemaNotCovered},
+		{"ungranted kind denied", []Grant{grant}, nil, "producer-1", "v0.1.0", scopes, []EmissionFact{{Kind: "other.widget", SchemaVersion: "v1"}}, ReasonNoMatchingGrant},
+		{"empty grant set denies facts", nil, nil, "producer-1", "v0.1.0", scopes, facts, ReasonNoMatchingGrant},
+		{"empty kind denied", []Grant{grant}, nil, "producer-1", "v0.1.0", scopes, []EmissionFact{{Kind: "", SchemaVersion: "v1"}}, ReasonNoMatchingGrant},
 		{"unreadable denies governed", nil, errGrantsUnreadable, "producer-1", "v0.1.0", scopes, facts, ReasonGrantsUnreadable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

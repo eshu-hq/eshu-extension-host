@@ -169,6 +169,122 @@ func TestResolveCollectorBinaryFailsClosed(t *testing.T) {
 	}
 }
 
+// TestResolveCollectorBinaryRefusesSymlinkEscape proves a symlink
+// inside the home pointing outside refuses: resolving symlinks on
+// both sides before the containment check closes the escape a purely
+// lexical check would miss.
+func TestResolveCollectorBinaryRefusesSymlinkEscape(t *testing.T) {
+	home := t.TempDir()
+	outside := t.TempDir()
+	writeExecutable(t, filepath.Join(outside, "evil"))
+	if err := os.MkdirAll(filepath.Join(home, "bin"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "evil"), filepath.Join(home, "bin", "collector")); err != nil {
+		t.Fatalf("symlink the escape: %v", err)
+	}
+	writeHomeFile(t, home, ManifestFileName, `{"collectorBinary":"bin/collector"}`, 0o600)
+	if _, err := ResolveCollectorBinary(home); err == nil {
+		t.Fatal("ResolveCollectorBinary symlink escape = nil error, want refusal")
+	}
+}
+
+// TestResolveCollectorBinaryFollowsHomeSymlink proves a symlinked home
+// itself still resolves: both sides resolve before the containment
+// check, so the lexical difference never reads as an escape.
+func TestResolveCollectorBinaryFollowsHomeSymlink(t *testing.T) {
+	real := t.TempDir()
+	writeExecutable(t, filepath.Join(real, "collector"))
+	link := filepath.Join(t.TempDir(), "home-link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatalf("symlink the home: %v", err)
+	}
+	got, err := ResolveCollectorBinary(link)
+	if err != nil {
+		t.Fatalf("ResolveCollectorBinary symlinked home error = %v, want the binary", err)
+	}
+	if got != filepath.Join(link, "collector") {
+		t.Fatalf("ResolveCollectorBinary = %q, want the binary under the configured home", got)
+	}
+}
+
+// TestResolveCollectorBinaryExplicitBadPathFailsClosed proves an
+// explicitly pinned path that escapes, is absolute, is missing, or is
+// not executable refuses even when a well-known binary exists: the
+// host never silently falls back past an explicit pin.
+func TestResolveCollectorBinaryExplicitBadPathFailsClosed(t *testing.T) {
+	for _, manifest := range []string{
+		`{"collectorBinary":"/bin/sh"}`,
+		`{"collectorBinary":"../escape"}`,
+		`{"collectorBinary":"missing-bin"}`,
+		`{"collectorBinary":"plain"}`,
+		`{"collectorBinary":"bin"}`,
+	} {
+		t.Run(manifest, func(t *testing.T) {
+			home := t.TempDir()
+			writeExecutable(t, filepath.Join(home, "collector"))
+			if err := os.MkdirAll(filepath.Join(home, "bin"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			writeHomeFile(t, home, "plain", "#!/bin/sh\n", 0o644)
+			writeHomeFile(t, home, ManifestFileName, manifest, 0o600)
+			if _, err := ResolveCollectorBinary(home); err == nil {
+				t.Fatalf("ResolveCollectorBinary(%s) = nil error, want fail-closed with no well-known fallback", manifest)
+			}
+		})
+	}
+	// The activation pin fails closed the same way.
+	home := t.TempDir()
+	writeExecutable(t, filepath.Join(home, "collector"))
+	writeHomeFile(t, home, ManifestFileName, `{"collectorBinary":"bin/manifest-bin"}`, 0o600)
+	writeExecutable(t, filepath.Join(home, "bin", "manifest-bin"))
+	writeHomeFile(t, home, ActivationFileName, `{"collector_binary":"/bin/sh"}`, 0o600)
+	if _, err := ResolveCollectorBinary(home); err == nil {
+		t.Fatal("ResolveCollectorBinary absolute activation pin = nil error, want fail-closed")
+	}
+}
+
+// TestReadManifestNestedSDKProtocol proves a full ComponentPackage
+// manifest.json carries the SDK protocol nested under spec.runtime or
+// runtime, with the top level winning when set.
+func TestReadManifestNestedSDKProtocol(t *testing.T) {
+	componentPackage := func(protocol string) string {
+		return `{"id":"producer-1","version":"v0.1.0","kind":"ComponentPackage",` +
+			`"spec":{"runtime":{"sdkProtocol":` + protocol + `,"collector":"bin/collector"}},` +
+			`"status":{"phase":"active"},"unknown_future":{}}`
+	}
+	home := t.TempDir()
+	writeHomeFile(t, home, ManifestFileName, componentPackage(`"collector-sdk/v1alpha3"`), 0o600)
+	manifest, err := ReadManifest(home)
+	if err != nil {
+		t.Fatalf("ReadManifest nested error = %v", err)
+	}
+	if manifest.SDKProtocol != SDKProtocolV1Alpha3 {
+		t.Fatalf("ReadManifest nested SDKProtocol = %q, want v1alpha3", manifest.SDKProtocol)
+	}
+	if got, err := SDKProtocolFor("", home); err != nil || got != SDKProtocolV1Alpha3 {
+		t.Fatalf("SDKProtocolFor nested = %q/%v, want v1alpha3", got, err)
+	}
+	// The runtime-object spelling backs the manifest up the same way.
+	writeHomeFile(t, home, ManifestFileName,
+		`{"id":"p","version":"v1","runtime":{"sdkProtocol":"collector-sdk/v1alpha2"}}`, 0o600)
+	if manifest, err := ReadManifest(home); err != nil || manifest.SDKProtocol != SDKProtocolV1Alpha2 {
+		t.Fatalf("ReadManifest runtime SDKProtocol = %+v/%v, want v1alpha2", manifest, err)
+	}
+	// The top level wins over both nestings.
+	writeHomeFile(t, home, ManifestFileName,
+		`{"sdkProtocol":"collector-sdk/v1alpha4","spec":{"runtime":{"sdkProtocol":"collector-sdk/v1alpha2"}},"runtime":{"sdkProtocol":"collector-sdk/v1alpha3"}}`, 0o600)
+	if manifest, err := ReadManifest(home); err != nil || manifest.SDKProtocol != SDKProtocolV1Alpha4 {
+		t.Fatalf("ReadManifest top-level SDKProtocol = %+v/%v, want v1alpha4", manifest, err)
+	}
+	// An unknown nested spelling still fails closed through the
+	// manifest-backed lookup.
+	writeHomeFile(t, home, ManifestFileName, componentPackage(`"collector-sdk/v9"`), 0o600)
+	if _, err := SDKProtocolFor("", home); err == nil {
+		t.Fatal("SDKProtocolFor unknown nested protocol = nil error, want fail-closed")
+	}
+}
+
 func TestSDKProtocolFor(t *testing.T) {
 	// The explicit knob wins over the manifest.
 	home := t.TempDir()

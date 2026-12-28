@@ -74,7 +74,7 @@ func collectPages(ctx context.Context, cfg Config, runner cutoverRunner, contrac
 			pendingContract = continued
 			called, err := runner.RunCollector(ctx, continued)
 			if err != nil {
-				return nil, err
+				return nil, &collectorRunError{err: err}
 			}
 			pendingResult = called
 			envelope, err = pageEnvelopeOf(pendingResult)
@@ -117,6 +117,29 @@ func collectPages(ctx context.Context, cfg Config, runner cutoverRunner, contrac
 type cutoverRunner interface {
 	RunCollector(ctx context.Context, contractJSON []byte) ([]byte, error)
 }
+
+// collectorRunError marks a child execution failure on a paged
+// continuation call (page 1 onward). It wraps the runner's error
+// unchanged so errors.Is/As still see the runner's sentinels (a
+// grant denial stays terminal through the outcome partition), while
+// letting serveOne tell a child failure apart from a page-framing or
+// reassembly violation: the child failure routes retryable through
+// failureFor with the collector_run operation, exactly like a page-0
+// run error, and only framing violations stay terminal.
+type collectorRunError struct {
+	err error
+}
+
+// Error reports the runner's error text unchanged.
+func (e *collectorRunError) Error() string {
+	if e == nil || e.err == nil {
+		return "worker: paged collector call failed"
+	}
+	return e.err.Error()
+}
+
+// Unwrap exposes the runner's error for sentinel matching.
+func (e *collectorRunError) Unwrap() error { return e.err }
 
 // pagedResult is the read-subset of one paged collector answer the
 // loop validates and assembles: its state, its raw fact and status
@@ -358,6 +381,48 @@ func pageInt(page map[string]json.RawMessage, key string) (int, error) {
 		return 0, fmt.Errorf("worker: paged result page key %q is not a non-negative integer", key)
 	}
 	return int(parsed), nil
+}
+
+// continuationFailure routes one collectPages error to its outcome: a
+// wrapped child execution failure (the runner itself errored on a
+// continuation call) retries through failureFor with the collector_run
+// operation, exactly like a page-0 run error — the unwrap chain stays
+// intact, so a runner-reported grant denial still escalates to
+// terminal in the outcome partition. Every other error is a
+// page-framing or reassembly violation and stays terminal: the same
+// satellite reproduces it on every retry.
+func continuationFailure(err error) claimFailure {
+	var runErr *collectorRunError
+	if errors.As(err, &runErr) {
+		return failureFor(err, "collector_run", "retryable")
+	}
+	return pageFailure(err)
+}
+
+// singleCallPageViolation fails a single-call (v1alpha1) result closed
+// when it carries a page member — well-formed or malformed. A
+// present-but-malformed "page" (a number, a mistyped object) must not
+// be swallowed by a failed envelope decode: committing it would persist
+// a partial generation as the whole. Anything without a "page" key
+// (including non-JSON bytes) reads as no violation, so the result
+// router still owns that verdict.
+func singleCallPageViolation(raw []byte) error {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return nil
+	}
+	pageRaw, ok := envelope["page"]
+	if !ok || strings.TrimSpace(string(pageRaw)) == "null" {
+		return nil
+	}
+	parsed, err := pageEnvelopeOf(raw)
+	if err != nil {
+		return err
+	}
+	if parsed != nil {
+		return errors.New("worker: single-call result carries a page envelope but the runner does not page")
+	}
+	return nil
 }
 
 // pageFailure builds the terminal routing input for a page-framing or

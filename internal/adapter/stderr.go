@@ -86,11 +86,22 @@ func newRingBuffer(limit int64) *ringBuffer {
 
 func (b *ringBuffer) Write(payload []byte) (int, error) {
 	b.total += int64(len(payload))
-	b.kept = append(b.kept, payload...)
-	if int64(len(b.kept)) > b.limit {
-		b.kept = append([]byte(nil), b.kept[int64(len(b.kept))-b.limit:]...)
-		b.truncated = true
+	// Bounded in place: the kept slice never grows past the limit, so
+	// a chatty child cannot force a reallocation per write. A payload
+	// at least as large as the limit replaces the tail outright;
+	// otherwise the overflow drops off the front with a single copy.
+	if keep := int(b.limit); keep <= 0 {
+		b.kept = b.kept[:0]
+	} else if len(payload) >= keep {
+		b.kept = append(b.kept[:0], payload[len(payload)-keep:]...)
+	} else {
+		if overflow := len(b.kept) + len(payload) - keep; overflow > 0 {
+			copy(b.kept, b.kept[overflow:])
+			b.kept = b.kept[:len(b.kept)-overflow]
+		}
+		b.kept = append(b.kept, payload...)
 	}
+	b.truncated = b.total > int64(len(b.kept))
 	return len(payload), nil
 }
 
@@ -213,10 +224,16 @@ func lastStderrLine(kept []byte) string {
 		line = trimmed[end+1:]
 	}
 	line = bytes.TrimRight(line, "\r")
-	if len(line) > maxStderrRecordBytes {
-		line = line[len(line)-maxStderrRecordBytes:]
-	}
+	// Redact before truncating: the front of an over-long line may
+	// carry the secret anchor (api_key=...) while its value tail
+	// survives the record bound, so truncating first would strip the
+	// anchor and leak the unanchored tail into the excerpt. Redacting
+	// the whole line first keeps every value masked no matter which
+	// end the bound keeps.
 	redacted := redactSecrets(string(line))
+	if len(redacted) > maxStderrRecordBytes {
+		redacted = redacted[len(redacted)-maxStderrRecordBytes:]
+	}
 	if len(redacted) <= maxStderrExcerpt {
 		return redacted
 	}

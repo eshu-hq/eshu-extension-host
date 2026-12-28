@@ -20,8 +20,12 @@ import (
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
 )
 
-// Heartbeat renews the lease on a held claim epoch.
+// Heartbeat renews the lease on a held claim epoch. The live-grant
+// gate applies: a revoked grant stops renewing the hold.
 func (c *Client) Heartbeat(ctx context.Context, lease cutovercontract.Lease) error {
+	if err := c.checkGrant(ctx); err != nil {
+		return err
+	}
 	return c.mutate(ctx, "HeartbeatClaim", pathHeartbeatClaim, lease, nil)
 }
 
@@ -37,13 +41,19 @@ func (c *Client) Complete(ctx context.Context, lease cutovercontract.Lease, resu
 	if !json.Valid(resultJSON) {
 		return errors.New("claimplane CompleteClaim: result must be valid JSON")
 	}
+	if err := c.checkGrant(ctx); err != nil {
+		return err
+	}
 	return c.mutate(ctx, "CompleteClaim", pathCompleteClaim, lease, nil)
 }
 
 // Release returns a held claim unworked. It stays on the seam for spec
 // parity; the worker never calls it after a fail outcome (a Release
 // after FailRetryable would reset visible_at and wipe the recorded
-// failure telemetry — lease expiry is the safe fallback there).
+// failure telemetry — lease expiry is the safe fallback there). The
+// live-grant gate does not apply: releasing an already-held lease
+// reports the hold back, and a revoked grant must not block that
+// report.
 func (c *Client) Release(ctx context.Context, lease cutovercontract.Lease) error {
 	return c.mutate(ctx, "ReleaseClaim", pathReleaseClaim, lease, nil)
 }
@@ -53,7 +63,9 @@ func (c *Client) Release(ctx context.Context, lease cutovercontract.Lease) error
 // an unsafe class falls back to "retryable", an empty message to a
 // bounded diagnostic, and VisibleAt is floored above observed_at and
 // capped an hour past it. FailureTerminal stays false, which omits
-// the key on the wire via omitempty, matching workflowv1.
+// the key on the wire via omitempty, matching workflowv1. The
+// live-grant gate does not apply: the failure reports an
+// already-held lease, and a revoked grant must not block that report.
 func (c *Client) FailRetryable(ctx context.Context, lease cutovercontract.Lease, detail cutovercontract.FailureDetail) error {
 	return c.mutate(ctx, "FailClaimRetryable", pathFailClaimRetryable, lease,
 		func(observedAt time.Time, req *cutovercontract.ClaimMutation) {
@@ -69,7 +81,9 @@ func (c *Client) FailRetryable(ctx context.Context, lease cutovercontract.Lease,
 // FailTerminal records a terminal claim failure with its bounded
 // telemetry: an unsafe class falls back to "terminal", FailureTerminal
 // is true, and VisibleAt stays zero — a terminal row never becomes
-// visible again.
+// visible again. The live-grant gate does not apply: reporting a
+// terminal grant denial for an already-held lease must reach the
+// plane, and a revoked grant must not block that report.
 func (c *Client) FailTerminal(ctx context.Context, lease cutovercontract.Lease, detail cutovercontract.FailureDetail) error {
 	return c.mutate(ctx, "FailClaimTerminal", pathFailClaimTerminal, lease,
 		func(_ time.Time, req *cutovercontract.ClaimMutation) {
@@ -87,8 +101,12 @@ func (c *Client) FailTerminal(ctx context.Context, lease cutovercontract.Lease, 
 // fields against the one observed_at this call stamps (the fail
 // outcomes' telemetry); a nil stamp sends the bare epoch. An epoch
 // without a fencing token can never move the plane, so it fails closed
-// before any byte touches the wire. A 2xx counts as success only when
-// the body is exactly the {"ok":true} acknowledgement.
+// before any byte touches the wire. The live-grant gate lives in the
+// callers, not here: ClaimNext, Heartbeat, CommitClaimFacts, and
+// Complete check the grant before mutating, while Release and the fail
+// outcomes report an already-held lease and must reach the plane even
+// under a revoked grant. A 2xx counts as success only when the body is
+// exactly the {"ok":true} acknowledgement.
 func (c *Client) mutate(
 	ctx context.Context, op, path string, lease cutovercontract.Lease,
 	stamp func(observedAt time.Time, req *cutovercontract.ClaimMutation),
@@ -101,9 +119,6 @@ func (c *Client) mutate(
 	}
 	if lease.FencingToken <= 0 {
 		return fmt.Errorf("claimplane %s: fencing token is required", op)
-	}
-	if err := c.checkGrant(ctx); err != nil {
-		return err
 	}
 	observedAt := c.clock().UTC()
 	req := cutovercontract.ClaimMutation{

@@ -59,8 +59,9 @@ is a startup error, not a silent no-op.
 ## The cutover gate
 
 Claiming turns on in two ways: pass `--claims-enabled`, or set
-`ESHU_EXTENSIONHOST_CUTOVER_ENABLED` to a Go boolean true spelling
-(`1`, `t`, `true` in any case). Blank, `0`, `f`, or `false` stay dark.
+`ESHU_EXTENSIONHOST_CUTOVER_ENABLED` to exactly one of the
+`strconv.ParseBool` true spellings (`1`, `t`, `T`, `TRUE`, `true`,
+`True`). Blank, `0`, `f`, `F`, `FALSE`, `false`, or `False` stay dark.
 Any other spelling (such as `yes` or `2`) fails at startup, naming the
 variable but never its value.
 

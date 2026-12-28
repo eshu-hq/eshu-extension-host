@@ -99,20 +99,44 @@ func TestResolveCollectorPathRejectsBadFiles(t *testing.T) {
 }
 
 // TestGrantSourceForHome proves the grant source follows the component
-// home: unset keeps the static in-memory grant (full backwards
-// compatibility), set re-reads the on-disk grants on every call.
+// home carried on the resolved worker wiring: unset keeps the static
+// in-memory grant (full backwards compatibility), set re-reads the
+// on-disk grants on every call.
 func TestGrantSourceForHome(t *testing.T) {
-	t.Setenv("ESHU_COMPONENT_HOME", "")
-	if src, ok := grantSourceFor("producer-1").(*claimplane.StaticGrants); !ok || src == nil {
-		t.Fatalf("grantSourceFor without home = %T, want *claimplane.StaticGrants", grantSourceFor("producer-1"))
+	if src, ok := grantSourceFor("", "producer-1").(*claimplane.StaticGrants); !ok || src == nil {
+		t.Fatalf("grantSourceFor without home = %T, want *claimplane.StaticGrants", grantSourceFor("", "producer-1"))
 	}
 	home := t.TempDir()
-	t.Setenv("ESHU_COMPONENT_HOME", home)
-	src, ok := grantSourceFor("producer-1").(registry.FileGrants)
+	src, ok := grantSourceFor(home, "producer-1").(registry.FileGrants)
 	if !ok {
-		t.Fatalf("grantSourceFor with home = %T, want registry.FileGrants", grantSourceFor("producer-1"))
+		t.Fatalf("grantSourceFor with home = %T, want registry.FileGrants", grantSourceFor(home, "producer-1"))
 	}
 	if src.Home != home || src.ProducerID != "producer-1" {
 		t.Fatalf("grantSourceFor = %+v, want the home and holder", src)
+	}
+}
+
+// TestResolveCollectorPathHidesValue proves a bad explicit collector
+// path fails closed naming only the variable and the reason: the
+// configured path value never reaches the startup error, whether the
+// file is missing, a directory, or non-executable.
+func TestResolveCollectorPathHidesValue(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "no-such-collector-xyz-9f8")
+	dir := t.TempDir()
+	plain := filepath.Join(t.TempDir(), "plain-collector-xyz-9f8")
+	if err := os.WriteFile(plain, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{missing, dir, plain} {
+		_, err := resolveCollectorPath(getenvWith(map[string]string{"ESHU_EXTENSIONHOST_COLLECTOR_PATH": path}))
+		if err == nil {
+			t.Fatalf("resolveCollectorPath(%q) = nil error, want fail-closed", path)
+		}
+		if !strings.Contains(err.Error(), "ESHU_EXTENSIONHOST_COLLECTOR_PATH") {
+			t.Fatalf("error %q does not name the variable", err)
+		}
+		if strings.Contains(err.Error(), path) {
+			t.Fatalf("error %q leaks the configured path value %q", err, path)
+		}
 	}
 }

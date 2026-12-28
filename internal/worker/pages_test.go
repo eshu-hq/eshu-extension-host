@@ -7,9 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
 )
 
 // scriptRunner answers every collector call from a script: each call
@@ -260,6 +263,122 @@ func TestCollectPagesVerdictPage(t *testing.T) {
 	}
 	if routed.State != "retryable" || len(routed.Facts) != 0 {
 		t.Fatalf("verdict = %s, want the retryable page with no facts", got)
+	}
+}
+
+// TestLoopContinuationRunErrorFailsRetryable proves a child execution
+// failure on a continuation call (page 1) routes retryable with the
+// collector_run operation — exactly like a page-0 run error — and
+// never terminal: the child may succeed on retry, while only
+// page-framing violations stay terminal.
+func TestLoopContinuationRunErrorFailsRetryable(t *testing.T) {
+	cfg := pagedConfig("collector-sdk/v1alpha3")
+	first := pageResult("collector-sdk/v1alpha3", "complete", []string{"a"},
+		`{"cursor":"tok","more":true,"page_index":0,"total_facts":1}`)
+	calls := 0
+	runner := &fakeRunner{run: func(context.Context, []byte) ([]byte, error) {
+		calls++
+		if calls == 1 {
+			return first, nil
+		}
+		return nil, errors.New("child blew up on page 1")
+	}}
+	plane := &fakePlane{answers: []claimAnswer{{lease: testLease(), found: true}}}
+	if err := runLoop(t, cfg, runner, plane, testClaimTimeout); err != nil {
+		t.Fatalf("Loop: %v", err)
+	}
+	ops := nonHeartbeatOps(opsAfterClaim(plane.ops()))
+	if len(ops) == 0 || ops[0] != "FailRetryable" {
+		t.Fatalf("ops after claim = %v, want FailRetryable first for a page-1 run error", ops)
+	}
+	for _, op := range plane.ops() {
+		if op == "CommitClaimFacts" || op == "Complete" || op == "FailTerminal" || op == "Release" {
+			t.Fatalf("ops after claim = %v, want no %q for a page-1 run error", plane.ops(), op)
+		}
+	}
+	fails := plane.failCalls("FailRetryable")
+	if len(fails) != 1 || fails[0].detail.Operation != "collector_run" || fails[0].detail.Class != "retryable" {
+		t.Fatalf("FailRetryable detail = %+v, want retryable at collector_run", fails)
+	}
+}
+
+// TestLoopContinuationRunErrorKeepsGrantDenialTerminal proves the
+// retryable continuation route still escalates when the runner reports
+// a grant denial: the unwrap chain survives the continuation wrapper.
+func TestLoopContinuationRunErrorKeepsGrantDenialTerminal(t *testing.T) {
+	cfg := pagedConfig("collector-sdk/v1alpha3")
+	first := pageResult("collector-sdk/v1alpha3", "complete", []string{"a"},
+		`{"cursor":"tok","more":true,"page_index":0,"total_facts":1}`)
+	calls := 0
+	runner := &fakeRunner{run: func(context.Context, []byte) ([]byte, error) {
+		calls++
+		if calls == 1 {
+			return first, nil
+		}
+		return nil, fmt.Errorf("admission refused: %w", cutovercontract.ErrGrantDenied)
+	}}
+	plane := &fakePlane{answers: []claimAnswer{{lease: testLease(), found: true}}}
+	if err := runLoop(t, cfg, runner, plane, testClaimTimeout); err != nil {
+		t.Fatalf("Loop: %v", err)
+	}
+	ops := nonHeartbeatOps(opsAfterClaim(plane.ops()))
+	if len(ops) == 0 || ops[0] != "FailTerminal" {
+		t.Fatalf("ops after claim = %v, want FailTerminal first for a denied page-1 run", ops)
+	}
+}
+
+// TestLoopSingleCallMalformedPageFailsTerminal proves a v1alpha1 result
+// carrying a present-but-malformed "page" member fails closed
+// terminally instead of committing a partial generation as whole.
+func TestLoopSingleCallMalformedPageFailsTerminal(t *testing.T) {
+	for _, page := range []string{`42`, `"page"`, `{"more":"true"}`, `{"cursor":7,"more":false}`} {
+		t.Run(page, func(t *testing.T) {
+			result := []byte(`{"protocol_version":"collector-sdk/v1alpha1","state":"complete","facts":[],` +
+				`"statuses":[],"page":` + page + `}`)
+			runner := &fakeRunner{run: func(context.Context, []byte) ([]byte, error) { return result, nil }}
+			plane := &fakePlane{answers: []claimAnswer{{lease: testLease(), found: true}}}
+			if err := runLoop(t, testConfig(), runner, plane, testClaimTimeout); err != nil {
+				t.Fatalf("Loop: %v", err)
+			}
+			ops := nonHeartbeatOps(opsAfterClaim(plane.ops()))
+			if len(ops) == 0 || ops[0] != "FailTerminal" {
+				t.Fatalf("ops after claim = %v, want FailTerminal first for malformed page %s", ops, page)
+			}
+			for _, op := range plane.ops() {
+				if op == "CommitClaimFacts" || op == "Complete" {
+					t.Fatalf("ops after claim = %v, want no %q for malformed page %s", plane.ops(), op, page)
+				}
+			}
+			fails := plane.failCalls("FailTerminal")
+			if len(fails) != 1 || fails[0].detail.Class != "invalid_result" || fails[0].detail.Operation != "paged_result" {
+				t.Fatalf("FailTerminal detail = %+v, want invalid_result at paged_result", fails)
+			}
+		})
+	}
+}
+
+// TestSingleCallPageViolationUnit pins the detector: a "page" key that
+// is present but undecodable fails, an absent or null one passes, and
+// non-JSON bytes stay the result router's verdict, not this gate's.
+func TestSingleCallPageViolationUnit(t *testing.T) {
+	for _, raw := range []string{
+		`{"state":"complete","page":42}`,
+		`{"state":"complete","page":{"more":"true"}}`,
+		`{"state":"complete","page":{"cursor":"t","more":true,"page_index":0}}`,
+	} {
+		if err := singleCallPageViolation([]byte(raw)); err == nil {
+			t.Errorf("singleCallPageViolation(%s) = nil, want a violation", raw)
+		}
+	}
+	for _, raw := range []string{
+		`{"state":"complete","facts":[]}`,
+		`{"state":"complete","page":null}`,
+		`not json at all`,
+		``,
+	} {
+		if err := singleCallPageViolation([]byte(raw)); err != nil {
+			t.Errorf("singleCallPageViolation(%q) = %v, want nil", raw, err)
+		}
 	}
 }
 

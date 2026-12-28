@@ -44,6 +44,43 @@ type Manifest struct {
 	CollectorBinary string `json:"collectorBinary"`
 }
 
+// UnmarshalJSON decodes the host-read manifest subset, accepting the
+// SDK protocol at the top level or nested under spec.runtime or
+// runtime (the ComponentPackage rendering in docs/contracts.md). The
+// top level wins when set; spec.runtime.sdkProtocol backs it up, then
+// runtime.sdkProtocol. Unknown fields are tolerated: the manifest is
+// core-owned and wider than this subset.
+func (m *Manifest) UnmarshalJSON(raw []byte) error {
+	type plain Manifest
+	var top plain
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return err
+	}
+	*m = Manifest(top)
+	if strings.TrimSpace(m.SDKProtocol) != "" {
+		return nil
+	}
+	var nested struct {
+		Spec struct {
+			Runtime struct {
+				SDKProtocol string `json:"sdkProtocol"`
+			} `json:"runtime"`
+		} `json:"spec"`
+		Runtime struct {
+			SDKProtocol string `json:"sdkProtocol"`
+		} `json:"runtime"`
+	}
+	if err := json.Unmarshal(raw, &nested); err != nil {
+		return nil
+	}
+	if trimmed := strings.TrimSpace(nested.Spec.Runtime.SDKProtocol); trimmed != "" {
+		m.SDKProtocol = trimmed
+	} else if trimmed := strings.TrimSpace(nested.Runtime.SDKProtocol); trimmed != "" {
+		m.SDKProtocol = trimmed
+	}
+	return nil
+}
+
 // Activation is the host-read subset of an activation record: the
 // enabled instance and the collector binary override it was verified
 // with, relative to the component home when set.
@@ -123,14 +160,24 @@ var collectorBinaryCandidates = []string{"collector", "bin/collector", "bin/comp
 
 // ResolveCollectorBinary resolves the collector binary inside one
 // component home: the activation override first, the manifest path
-// second, the well-known names last. Every candidate resolves inside
-// the home (absolute candidates and parent escapes refuse), and the
-// winner must be an executable regular file. No candidate resolving
-// is an error.
+// second, the well-known names last. An explicitly pinned path (from
+// the activation or the manifest) fails closed when it escapes, is
+// absolute, is missing, or is not an executable regular file — it
+// never falls back to a well-known name, so a tampered or half-written
+// pin cannot silently run a binary nobody pinned. Only when neither
+// source names a path do the well-known names apply, skipping
+// unresolvable candidates. The winner must be an executable regular
+// file contained in the home after resolving symlinks on both sides.
+// No candidate resolving is an error.
 func ResolveCollectorBinary(home string) (string, error) {
 	trimmed := strings.TrimSpace(home)
 	if trimmed == "" {
 		return "", fmt.Errorf("registry: component home is required")
+	}
+	homeClean := filepath.Clean(trimmed)
+	homeReal, err := filepath.EvalSymlinks(homeClean)
+	if err != nil {
+		return "", fmt.Errorf("registry: component home is not resolvable: %w", err)
 	}
 	manifest, err := ReadManifest(trimmed)
 	if err != nil {
@@ -140,14 +187,14 @@ func ResolveCollectorBinary(home string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	candidates := []string{activation.CollectorBinary, manifest.CollectorBinary}
-	candidates = append(candidates, collectorBinaryCandidates...)
-	for _, candidate := range candidates {
-		trimmedCandidate := strings.TrimSpace(candidate)
-		if trimmedCandidate == "" {
+	for _, candidate := range []string{activation.CollectorBinary, manifest.CollectorBinary} {
+		if strings.TrimSpace(candidate) == "" {
 			continue
 		}
-		resolved, err := resolveHomeRelative(trimmed, trimmedCandidate)
+		return resolveExplicitBinary(homeClean, homeReal, candidate)
+	}
+	for _, candidate := range collectorBinaryCandidates {
+		resolved, err := resolveContainedBinary(homeClean, homeReal, candidate)
 		if err != nil {
 			continue
 		}
@@ -159,30 +206,62 @@ func ResolveCollectorBinary(home string) (string, error) {
 	return "", fmt.Errorf("registry: no executable collector binary under the component home")
 }
 
-// resolveHomeRelative joins a candidate onto the home, refusing
+// resolveExplicitBinary resolves one explicitly pinned binary path,
+// failing closed on any refusal: the caller never falls back past an
+// explicit pin.
+func resolveExplicitBinary(homeClean, homeReal, candidate string) (string, error) {
+	resolved, err := resolveContainedBinary(homeClean, homeReal, candidate)
+	if err != nil {
+		return "", err
+	}
+	if err := checkHomeExecutable(resolved); err != nil {
+		return "", err
+	}
+	return resolved, nil
+}
+
+// resolveContainedBinary joins a candidate onto the home, refusing
 // absolute paths and parent escapes so a tampered manifest cannot aim
-// the host outside its own home.
-func resolveHomeRelative(home, candidate string) (string, error) {
-	if filepath.IsAbs(candidate) {
+// the host outside its own home. Both the home and the joined
+// candidate resolve symlinks before the containment check, so a
+// symlink inside the home pointing outside refuses the same as a
+// lexical escape.
+func resolveContainedBinary(homeClean, homeReal, candidate string) (string, error) {
+	trimmedCandidate := strings.TrimSpace(candidate)
+	if trimmedCandidate == "" {
+		return "", fmt.Errorf("registry: collector binary path is required")
+	}
+	if filepath.IsAbs(trimmedCandidate) {
 		return "", fmt.Errorf("registry: collector binary must be home-relative")
 	}
-	resolved := filepath.Join(filepath.Clean(home), filepath.Clean(candidate))
-	rel, err := filepath.Rel(filepath.Clean(home), resolved)
+	resolved := filepath.Join(homeClean, filepath.Clean(trimmedCandidate))
+	rel, err := filepath.Rel(homeClean, resolved)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("registry: collector binary escapes the component home")
+	}
+	real, err := filepath.EvalSymlinks(resolved)
+	if err != nil {
+		return "", fmt.Errorf("registry: collector binary is not resolvable: %w", err)
+	}
+	realRel, err := filepath.Rel(homeReal, real)
+	if err != nil || realRel == ".." || strings.HasPrefix(realRel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("registry: collector binary escapes the component home")
 	}
 	return resolved, nil
 }
 
-// checkHomeExecutable fails closed unless path is an executable
-// regular file.
+// checkHomeExecutable fails closed unless path stats as an executable
+// regular file (symlinks resolve first, so a contained link to an
+// executable passes while a link to a directory refuses). Directories,
+// sockets, and non-executable files all refuse: only a regular file
+// with an execute bit runs.
 func checkHomeExecutable(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
-	if info.IsDir() {
-		return fmt.Errorf("registry: collector binary is a directory")
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("registry: collector binary is not a regular file")
 	}
 	if info.Mode().Perm()&0o111 == 0 {
 		return fmt.Errorf("registry: collector binary is not executable")

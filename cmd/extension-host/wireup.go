@@ -15,6 +15,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -46,11 +47,11 @@ const (
 )
 
 // cutoverEnabledByEnv resolves the environment half of the cutover gate
-// with the standard Go boolean spellings (strconv.ParseBool): "1",
-// "t", "true" (any case) enable; blank, "0", "f", "false" (any case)
-// stay dark. Any other value is a startup error naming the variable,
-// never the value, so a Helm chart rendering "true" boots cleanly while
-// a typo still fails closed.
+// with exactly the strconv.ParseBool spellings: "1", "t", "T", "TRUE",
+// "true", "True" enable; blank, "0", "f", "F", "FALSE", "false",
+// "False" stay dark. Any other value is a startup error naming the
+// variable, never the value, so a Helm chart rendering "true" boots
+// cleanly while a typo still fails closed.
 func cutoverEnabledByEnv(getenv func(string) string) (bool, error) {
 	raw := strings.TrimSpace(getenv(envCutoverEnabled))
 	if raw == "" {
@@ -81,16 +82,17 @@ func newClaimPlaneClient(wcfg worker.Config) (*claimplane.Client, error) {
 		CollectorInstanceID: wcfg.CollectorInstanceID,
 		Scopes:              []string{wcfg.Scopes},
 		LeaseDuration:       wcfg.LeaseTTL,
-		Grants:              grantSourceFor(wcfg.ProducerID),
+		Grants:              grantSourceFor(wcfg.ComponentHome, wcfg.ProducerID),
 	})
 }
 
-// grantSourceFor selects the live grant source for one holder. A
-// configured component home returns the file-backed re-reader; an
-// unset home keeps the static in-memory grant, preserving the original
-// fixed-deployment behavior byte-for-byte.
-func grantSourceFor(producerID string) claimplane.GrantSource {
-	if home := strings.TrimSpace(os.Getenv(envComponentHome)); home != "" {
+// grantSourceFor selects the live grant source for one holder from the
+// already-resolved worker wiring. A configured component home returns
+// the file-backed re-reader; an unset home keeps the static in-memory
+// grant, preserving the original fixed-deployment behavior
+// byte-for-byte.
+func grantSourceFor(componentHome, producerID string) claimplane.GrantSource {
+	if home := strings.TrimSpace(componentHome); home != "" {
 		return registry.FileGrants{Home: home, ProducerID: producerID}
 	}
 	return &claimplane.StaticGrants{Grants: []claimplane.Grant{{ProducerID: producerID}}}
@@ -104,8 +106,12 @@ func grantSourceFor(producerID string) claimplane.GrantSource {
 // the knobs, never any path contents.
 func resolveCollectorPath(getenv func(string) string) (string, error) {
 	if explicit := strings.TrimSpace(getenv(envCollectorPath)); explicit != "" {
+		// The probe error carries the configured path value (a
+		// *PathError or *exec.Error names it), so the startup error
+		// reports the reason only: the variable is named, the value
+		// never leaks into logs.
 		if err := checkExecutable(explicit); err != nil {
-			return "", fmt.Errorf("%s is not an executable file: %w", envCollectorPath, err)
+			return "", fmt.Errorf("%s is not an executable file: %s", envCollectorPath, err)
 		}
 		return explicit, nil
 	}
@@ -124,29 +130,39 @@ func resolveCollectorPath(getenv func(string) string) (string, error) {
 // file. A bare command name (no separator) resolves through PATH, so
 // rehearsal configs can keep pointing at "sh"; anything with a
 // separator names a file directly. Directories, missing files, and
-// non-executable files all refuse; the error carries the reason only,
-// never file contents.
+// non-executable files all refuse with reason-only sentinels that
+// never embed the probed path value, so startup errors can quote them
+// verbatim without leaking configuration.
 func checkExecutable(path string) error {
 	resolved := path
 	if !strings.ContainsAny(path, `/\`) {
 		found, err := exec.LookPath(path)
 		if err != nil {
-			return err
+			return errCollectorNotFound
 		}
 		resolved = found
 	}
 	info, err := os.Stat(resolved)
 	if err != nil {
-		return err
+		return errCollectorNotFound
 	}
-	if info.IsDir() {
-		return fmt.Errorf("path is a directory")
+	if !info.Mode().IsRegular() {
+		return errCollectorIsDir
 	}
 	if info.Mode().Perm()&0o111 == 0 {
-		return fmt.Errorf("file is not executable")
+		return errCollectorNotExecutable
 	}
 	return nil
 }
+
+// Reason-only collector-path probe failures. Each names the failure
+// class without the probed value: the startup error quotes these
+// next to the variable name, never the raw *PathError or *exec.Error.
+var (
+	errCollectorNotFound      = errors.New("file is missing or not resolvable")
+	errCollectorIsDir         = errors.New("path is not a regular file")
+	errCollectorNotExecutable = errors.New("file is not executable")
+)
 
 // Committer is the outcome half of the claim-plane seam: commit a held
 // claim's result, finish the state-only claim, or record its failure.

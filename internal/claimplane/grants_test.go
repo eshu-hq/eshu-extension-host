@@ -11,11 +11,15 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
+	"github.com/eshu-hq/eshu-extension-host/internal/registry"
 )
 
 // mutableGrants is a concurrency-safe scriptable GrantSource.
@@ -127,6 +131,85 @@ func TestGrantRecheckDeniesLifecycleWithoutWire(t *testing.T) {
 	}
 	if n := stub.hitCount(); n != before {
 		t.Fatalf("revoked heartbeat touched the wire (hits %d -> %d)", before, n)
+	}
+}
+
+// TestFailTerminalReachesPlaneUnderRevokedGrants proves the fail and
+// release paths skip the live-grant gate: a grant revoked after the
+// claim issued still lets FailClaimTerminal report the terminal grant
+// denial to the plane for the already-held lease (FailRetryable and
+// Release ride the same rule), while CommitClaimFacts and Heartbeat
+// stay gated with zero wire contact.
+func TestFailTerminalReachesPlaneUnderRevokedGrants(t *testing.T) {
+	home := t.TempDir()
+	live := `[{"producer_id":"test-producer","version":"1.0.0","kind":"k","schema_versions":["v1"],"scope":"s","expires_at":"2126-01-01T00:00:00Z","revoked":false}]`
+	if err := os.WriteFile(filepath.Join(home, "grants.json"), []byte(live), 0o600); err != nil {
+		t.Fatalf("write grants: %v", err)
+	}
+	stub := &stubPlane{bodies: map[string]stubResponse{
+		"/workflow.v1/FailClaimTerminal":  {status: 200, body: `{"ok":true}`},
+		"/workflow.v1/FailClaimRetryable": {status: 200, body: `{"ok":true}`},
+		"/workflow.v1/ReleaseClaim":       {status: 200, body: `{"ok":true}`},
+		"/workflow.v1/CommitClaimFacts":   {status: 200, body: `{"ok":true}`},
+		"/workflow.v1/HeartbeatClaim":     {status: 200, body: `{"ok":true}`},
+	}}
+	srv := httptest.NewServer(stub.handler())
+	defer srv.Close()
+
+	cfg := testConfig(srv.URL)
+	cfg.Grants = registry.FileGrants{Home: home, ProducerID: "test-producer"}
+	c, err := NewClient(cfg)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	// The revocation lands mid-run, after the claim issued.
+	revoked := strings.Replace(live, `"revoked":false`, `"revoked":true`, 1)
+	if err := os.WriteFile(filepath.Join(home, "grants.json"), []byte(revoked), 0o600); err != nil {
+		t.Fatalf("revoke grants: %v", err)
+	}
+	lease := cutovercontract.Lease{
+		ClaimID: "c", LeaseID: "l", FencingToken: 7,
+		ScopeID: "scope-1", SourceRunID: "sr-1", GenerationID: "gen-1",
+	}
+	detail := cutovercontract.FailureDetail{
+		Class: "grant_denied", Message: "emission grant revoked", Operation: "emission_grant_check",
+	}
+	ctx := context.Background()
+	if err := c.FailTerminal(ctx, lease, detail); err != nil {
+		t.Fatalf("FailTerminal under revoked grant = %v, want the report to reach the plane", err)
+	}
+	if err := c.FailRetryable(ctx, lease, detail); err != nil {
+		t.Fatalf("FailRetryable under revoked grant = %v, want the report to reach the plane", err)
+	}
+	if err := c.Release(ctx, lease); err != nil {
+		t.Fatalf("Release under revoked grant = %v, want the release to reach the plane", err)
+	}
+	if err := c.CommitClaimFacts(ctx, lease, []byte(`{"state":"complete"}`)); !errors.Is(err, ErrGrantDenied) {
+		t.Fatalf("CommitClaimFacts under revoked grant = %v, want the grant denial", err)
+	}
+	if err := c.Heartbeat(ctx, lease); !errors.Is(err, ErrGrantDenied) {
+		t.Fatalf("Heartbeat under revoked grant = %v, want the grant denial", err)
+	}
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	counts := map[string]int{}
+	for _, path := range stub.paths {
+		counts[path]++
+	}
+	for _, want := range []struct {
+		path  string
+		count int
+	}{
+		{"/workflow.v1/FailClaimTerminal", 1},
+		{"/workflow.v1/FailClaimRetryable", 1},
+		{"/workflow.v1/ReleaseClaim", 1},
+		{"/workflow.v1/CommitClaimFacts", 0},
+		{"/workflow.v1/HeartbeatClaim", 0},
+	} {
+		if counts[want.path] != want.count {
+			t.Errorf("plane hits for %s = %d, want %d (all paths %v)",
+				want.path, counts[want.path], want.count, stub.paths)
+		}
 	}
 }
 

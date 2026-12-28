@@ -101,6 +101,43 @@ func TestAuthorizeResultEmissionScopeMismatch(t *testing.T) {
 	}
 }
 
+// TestAuthorizeResultEmissionDeniesUngrantedKind proves every emitted
+// kind needs its own live grant under a component home: a grant for
+// kind A authorizes nothing for kind B, so the kind-B result fails
+// closed with the seam grant-denied sentinel.
+func TestAuthorizeResultEmissionDeniesUngrantedKind(t *testing.T) {
+	home := t.TempDir()
+	writeGrantsFile(t, home, emissionGrant(testNow))
+	cfg := testConfig()
+	cfg.ComponentHome = home
+	other := []byte(`{"protocol_version":"collector-sdk/v1alpha1","state":"complete",` +
+		`"facts":[{"kind":"other.widget","schema_version":"v1","payload":{}}],"statuses":[]}`)
+	err := authorizeResultEmission(cfg, other)
+	if err == nil {
+		t.Fatal("authorizeResultEmission kind-B result = nil, want denial under a kind-A grant")
+	}
+	if !errors.Is(err, cutovercontract.ErrGrantDenied) {
+		t.Fatalf("emission error %v does not wrap the seam sentinel", err)
+	}
+}
+
+// TestAuthorizeResultEmissionDeniesEmptyGrants proves an empty
+// grants.json ([]) denies any result that carries facts: with zero
+// live grants there is no authorization to emit under.
+func TestAuthorizeResultEmissionDeniesEmptyGrants(t *testing.T) {
+	home := t.TempDir()
+	writeGrantsFile(t, home, `[]`)
+	cfg := testConfig()
+	cfg.ComponentHome = home
+	err := authorizeResultEmission(cfg, emissionResult())
+	if err == nil {
+		t.Fatal("authorizeResultEmission with empty grants = nil, want denial")
+	}
+	if !errors.Is(err, cutovercontract.ErrGrantDenied) {
+		t.Fatalf("emission error %v does not wrap the seam sentinel", err)
+	}
+}
+
 // TestResultFactsTolerant proves undecodable results read as zero
 // facts: the emission check never invents a verdict the router must
 // then contradict.
@@ -132,13 +169,13 @@ func TestLoopRevokedGrantFailsTerminal(t *testing.T) {
 	if err := runLoop(t, cfg, runner, plane, testClaimTimeout); err != nil {
 		t.Fatalf("Loop: %v", err)
 	}
-	ops := opsAfterClaim(plane.ops())
+	ops := nonHeartbeatOps(opsAfterClaim(plane.ops()))
 	if len(ops) == 0 || ops[0] != "FailTerminal" {
 		t.Fatalf("ops after claim = %v, want FailTerminal first", ops)
 	}
 	for _, op := range plane.ops() {
-		if op == "CommitClaimFacts" {
-			t.Fatal("CommitClaimFacts ran under a revoked grant, want no commit")
+		if op == "CommitClaimFacts" || op == "Complete" {
+			t.Fatalf("op %q ran under a revoked grant, want no commit or complete", op)
 		}
 	}
 	fails := plane.failCalls("FailTerminal")
@@ -159,7 +196,7 @@ func TestLoopSingleCallRejectsPageEnvelope(t *testing.T) {
 	if err := runLoop(t, cfg, runner, plane, testClaimTimeout); err != nil {
 		t.Fatalf("Loop: %v", err)
 	}
-	ops := opsAfterClaim(plane.ops())
+	ops := nonHeartbeatOps(opsAfterClaim(plane.ops()))
 	if len(ops) == 0 || ops[0] != "FailTerminal" {
 		t.Fatalf("ops after claim = %v, want FailTerminal first", ops)
 	}

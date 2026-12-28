@@ -250,28 +250,36 @@ func serveOne(ctx context.Context, cfg Config, runner cutovercontract.Runner, pl
 	go heartbeatLoop(ctx, plane, lease, cfg.HeartbeatInterval, done)
 	contract := contractFor(cfg, lease)
 	result, runErr := runner.RunCollector(ctx, contract)
-	close(done)
-	if ctx.Err() != nil {
-		return
-	}
 	if runErr != nil {
+		close(done)
+		if ctx.Err() != nil {
+			return
+		}
 		failClaim(ctx, cfg, plane, lease, failureFor(runErr, "collector_run", "retryable"))
 		return
 	}
 	assembled := result
 	if cfg.paged() {
+		// The heartbeat stays up across every continuation call:
+		// done closes only once collectPages returns, so a long
+		// page stream renews the held lease instead of letting it
+		// lapse mid-stream.
 		paged, err := collectPages(ctx, cfg, runner, contract, result)
+		close(done)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			failClaim(ctx, cfg, plane, lease, pageFailure(err))
+			failClaim(ctx, cfg, plane, lease, continuationFailure(err))
 			return
 		}
 		assembled = paged
-	} else if hasPageEnvelope(result) {
-		failClaim(ctx, cfg, plane, lease, pageFailure(errors.New("worker: single-call result carries a page envelope but the runner does not page")))
-		return
+	} else {
+		close(done)
+		if violation := singleCallPageViolation(result); violation != nil {
+			failClaim(ctx, cfg, plane, lease, pageFailure(violation))
+			return
+		}
 	}
 	// The live-grant recheck sits between the run and the routing: a
 	// grant revoked during execution fails this result closed before
