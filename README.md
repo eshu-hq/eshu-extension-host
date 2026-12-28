@@ -48,10 +48,9 @@ So don't point `ESHU_EXTENSIONHOST_COLLECTOR_PATH` at
 that speaks `v1alpha1` here, and let Eshu core run the scanner worker.
 The contract details are in [docs/contracts.md](docs/contracts.md).
 
-## How the five platform services fit together
+## How the platform services fit together
 
-Five services sit around Eshu core: four live services and one
-experimental scaffold (`eshu-ingester`). This repo is the standalone
+Four companion services sit around Eshu core. This repo is the standalone
 host in the middle of the diagram.
 
 ```mermaid
@@ -63,7 +62,6 @@ flowchart LR
     WF -.->|"claim & run coordination"| CORE
     CORE -->|"paginated collector-sdk/v1alpha3<br/>(via core extension host)"| SW["eshu-scanner-worker<br/>(CLI binaries)<br/>4 short-lived scanner programs"]
     SW -->|"stdout result pages"| CORE
-    ING["eshu-ingester<br/>(experimental scaffold)<br/>in-memory batcher prototype"] -.->|"planned intake step,<br/>not wired in production"| CORE
 ```
 
 ## When you'd use it, and when you wouldn't
@@ -131,5 +129,7 @@ floor.
 ## Contributing, security, license
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull
-request. There's no SECURITY.md in this repo. The license is MIT;
-see [LICENSE](LICENSE).
+request. There's no standalone `SECURITY.md` in this repo; report
+vulnerabilities per the org-level
+[SECURITY.md](https://github.com/eshu-hq/.github/blob/main/SECURITY.md).
+The license is MIT; see [LICENSE](LICENSE).

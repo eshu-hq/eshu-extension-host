@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 eshu-hq
 
-// Claim-failure routing (issue #33): build the explicit failure detail
+// Claim-failure routing: build the explicit failure detail
 // for one failed claim, route it retryable-with-backoff or terminal,
 // and escalate an exhausted attempt budget to terminal. When a
 // satellite result carries multiple statuses, failure_class selects the
@@ -25,7 +25,7 @@ import (
 )
 
 // terminalResultState is the one satellite result state that routes
-// straight to FailTerminal (issue #33, deliberately updating #25):
+// straight to FailTerminal:
 // the satellite says this claim can never succeed, so requeueing it
 // only burns attempts. Every other non-complete state stays
 // retryable-with-backoff and never reaches the commit lane.

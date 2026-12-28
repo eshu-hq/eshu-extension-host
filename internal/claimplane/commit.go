@@ -3,7 +3,7 @@
 
 // Commit lane: CommitClaimFacts persists one held claim's verbatim
 // collector result through the claimed-commit fence. It posts the spec
-// CommitClaimFactsRequest (eshu-workflow@v0.2.0 workflowv1/commit.go)
+// CommitClaimFactsRequest (eshu-workflow workflow.v1 workflowv1/commit.go)
 // and only the {"ok":true} ack counts as committed.
 package claimplane
 
@@ -17,8 +17,8 @@ import (
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
 )
 
-// commitEnvelope is the spec CommitClaimFactsRequest (eshu-workflow@v0.2.0
-// workflowv1/commit.go): the fenced mutation flat on the wire beside the
+// commitEnvelope is the spec CommitClaimFactsRequest (eshu-workflow
+// workflow.v1 workflowv1/commit.go): the fenced mutation flat on the wire beside the
 // idempotency key, the planned identity, and the verbatim result. The
 // result rides as raw JSON so neither this client nor the satellite proxy
 // interprets it — only core strict-decodes it.
