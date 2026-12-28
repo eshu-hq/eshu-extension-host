@@ -51,7 +51,7 @@ binary. Use `--dry-run` to rehearse before committing real results.
 - `claims_enabled`: `0` or `1`
 - `version`: build version (`dev` locally, or the stamped release tag)
 
-Because the host has no downstream readiness probes, ready simply means
+Because the host has no downstream readiness probes, ready means
 the admin HTTP listener is serving.
 
 `GET /metrics` serves Prometheus text format with three metrics:
@@ -155,5 +155,7 @@ make actionlint  # workflow file lint
 
 `make ci` requires `golangci-lint` and `actionlint` on `PATH`; CI pins
 its own copies (see [CONTRIBUTING.md](../CONTRIBUTING.md)). There is no
-`SECURITY.md` in this repository. The license is MIT; see
-[LICENSE](../LICENSE).
+standalone `SECURITY.md` in this repository; report vulnerabilities per
+the org-level
+[SECURITY.md](https://github.com/eshu-hq/.github/blob/main/SECURITY.md).
+The license is MIT; see [LICENSE](../LICENSE).

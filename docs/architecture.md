@@ -12,10 +12,9 @@ heartbeats the lease while the child runs, and commits the result
 unchanged. Collectors stay small, one-shot programs and never poll for
 work.
 
-The [top-level README](../README.md) includes the five-service platform
-overview diagram showing how `eshu-extension-host` sits beside Eshu core,
-`eshu-workflow`, `eshu-webhook`, `eshu-scanner-worker`, and
-`eshu-ingester`.
+The [top-level README](../README.md) includes the platform overview
+diagram showing how `eshu-extension-host` sits beside Eshu core,
+`eshu-workflow`, `eshu-webhook`, and `eshu-scanner-worker`.
 
 ## Shape of the host
 

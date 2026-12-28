@@ -42,8 +42,8 @@
 //	                   unissued 200 always carries the deferral; a deferral-less
 //	                   unissued answer is invalid, never paced
 //	HeartbeatClaim     POST /workflow.v1/HeartbeatClaim
-//	CommitClaimFacts   POST /workflow.v1/CommitClaimFacts (eshu-workflow@v0.2.0
-//	                   workflowv1/commit.go): the fenced mutation flat on the
+//	CommitClaimFacts   POST /workflow.v1/CommitClaimFacts (eshu-workflow
+//	                   workflow.v1 workflowv1/commit.go): the fenced mutation flat on the
 //	                   wire beside idempotency_key (the claim epoch id),
 //	                   scope_id/source_run_id/generation_id, and the verbatim
 //	                   result_json. Result and body caps mirror the spec
@@ -58,7 +58,7 @@
 //	                   mutation request {work_item_id, claim_id,
 //	                   fencing_token, owner_id, observed_at,
 //	                   lease_duration_ns} — the spec ClaimMutation
-//	                   (eshu-workflow@v0.2.0 workflowv1/claim.go:42).
+//	                   (eshu-workflow workflow.v1 workflowv1/claim.go:42).
 //	                   The two fail outcomes additionally stamp the
 //	                   spec failure telemetry {failure_class,
 //	                   failure_message, failure_operation,
