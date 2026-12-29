@@ -49,7 +49,10 @@ a restart. Use `--dry-run` to rehearse before committing real results.
 A failed child run logs bounded stderr diagnostics on the failure line:
 byte counts, a truncation flag, the last redacted line, and any
 validated numeric figures — never raw child output. A 16 KiB tail ring
-caps how much stderr the host ever holds.
+caps how much raw stderr the host ever holds; validated numeric
+figures (input-limit, NVD seed, and `aws` service/posture timings)
+additionally ride the per-claim result line per the
+[telemetry reference](reference/telemetry.md).
 
 ## What to watch
 
@@ -64,13 +67,23 @@ caps how much stderr the host ever holds.
 Because the host has no downstream readiness probes, ready means
 the admin HTTP listener is serving.
 
-`GET /metrics` serves Prometheus text format with three metrics:
+`GET /metrics` serves Prometheus text format from the OTEL
+runtime's private registry: the three host gauges
+(`extension_host_build_info`, `extension_host_claims_enabled`,
+`extension_host_uptime_seconds`), the six
+`eshu_dp_component_extension_*` claim-outcome instruments at parity
+with Eshu core, replayed satellite telemetry series, and Go/process
+runtime collectors. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to also export
+metrics and traces over OTLP. The full surface — names, labels,
+buckets, spans, log fields, replay and stderr-relay rules — is the
+[telemetry reference](reference/telemetry.md).
 
-- `extension_host_build_info`
-- `extension_host_claims_enabled`
-- `extension_host_uptime_seconds`
-
-Logs are structured JSON written to stderr. Key event names:
+Logs are canonical structured JSON written to stderr
+(`timestamp`/`severity_text`/`message` with `service_name`,
+`service_namespace`, and `trace_id`/`span_id` under a span). Every
+claim emits one `component extension result` line (INFO on
+complete/unchanged/partial, WARN on retryable/terminal/host
+failure). Key event names:
 
 - `runtime.startup.ready`
 - `runtime.startup.failed`
@@ -156,9 +169,9 @@ Run `make ci` before tagging a release.
 
 Read [CONTRIBUTING.md](../CONTRIBUTING.md) before opening a pull
 request. Go `1.26.12` is pinned in `go.mod` (module
-`github.com/eshu-hq/eshu-extension-host`) with zero external
-dependencies and a standard-library-only import boundary enforced by
-tests and CI.
+`github.com/eshu-hq/eshu-extension-host`). The only external modules
+are the published SDK telemetry stack and its OTEL/Prometheus
+transitives; the import boundary is enforced by tests and CI.
 
 ```bash
 make ci          # lint + test + race, with the coverage floor

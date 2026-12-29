@@ -102,7 +102,7 @@ func TestBuildSingleActivationScrubsGitHubAppEnvUnconditionallyAndPreservesRunSt
 			"ESHU_WORKFLOW_CLAIM_PLANE_URL":               "https://plane.internal",
 			"ESHU_EXTENSIONHOST_COLLECTOR_PATH":           "sh",
 		}[k]
-	}, nil, true, logger, io.Discard)
+	}, nil, true, logger, nil)
 	if err != nil {
 		t.Fatalf("buildSingleActivation: %v", err)
 	}

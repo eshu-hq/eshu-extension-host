@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -168,7 +169,7 @@ func TestCompareSinkDropsCommitClaimFacts(t *testing.T) {
 	// and drops it with no downstream call.
 	downstream := &recordingCommitter{}
 	var logged lockedBuffer
-	sink := newCompareSink(downstream, &logged)
+	sink := newCompareSink(downstream, slog.New(slog.NewJSONHandler(&logged, nil)))
 	lease := cutovercontract.Lease{ClaimID: "c1", LeaseID: "l1", FencingToken: 7}
 	result := []byte(`{"facts":[]}`)
 	if err := sink.CommitClaimFacts(context.Background(), lease, result); err != nil {
@@ -187,7 +188,7 @@ func TestCompareSinkDropsCommitClaimFacts(t *testing.T) {
 func TestCompareSinkNeverCallsComplete(t *testing.T) {
 	downstream := &recordingCommitter{}
 	var logged lockedBuffer
-	sink := newCompareSink(downstream, &logged)
+	sink := newCompareSink(downstream, slog.New(slog.NewJSONHandler(&logged, nil)))
 	lease := cutovercontract.Lease{ClaimID: "c1", LeaseID: "l1"}
 	result := []byte(`{"ok":true}`)
 	if err := sink.Complete(context.Background(), lease, result); err != nil {
@@ -262,7 +263,12 @@ func TestHealthzReflectsMode(t *testing.T) {
 		{false, `"mode":"dark"`, `"claims_enabled":0`},
 		{true, `"mode":"enabled"`, `"claims_enabled":1`},
 	} {
-		mux := newMux("test-version", time.Unix(1_700_000_000, 0), tc.enabled)
+		telem, err := bootstrapTelemetry(context.Background(), io.Discard, "test-version", tc.enabled, time.Unix(1_700_000_000, 0))
+		if err != nil {
+			t.Fatalf("bootstrapTelemetry: %v", err)
+		}
+		mux := newMux("test-version", tc.enabled, telem.metricsHandler())
+		defer telem.shutdown(context.Background())
 		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)

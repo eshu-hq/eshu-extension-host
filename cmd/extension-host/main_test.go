@@ -113,11 +113,16 @@ func TestDarkServerEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
+	telem, err := bootstrapTelemetry(context.Background(), io.Discard, "test-version", false, time.Unix(1_700_000_000, 0))
+	if err != nil {
+		t.Fatalf("bootstrapTelemetry: %v", err)
+	}
+	defer telem.shutdown(context.Background())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, ln, "test-version", time.Unix(1_700_000_000, 0), false)
+		done <- serve(ctx, ln, newMux("test-version", false, telem.metricsHandler()))
 	}()
 	base := fmt.Sprintf("http://%s", ln.Addr().String())
 
@@ -182,7 +187,7 @@ func TestServeOnClosedListenerFails(t *testing.T) {
 	if err := ln.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	if err := serve(context.Background(), ln, version, time.Now(), false); err == nil {
+	if err := serve(context.Background(), ln, newMux(version, false, nil)); err == nil {
 		t.Fatal("serve(closed listener) = nil, want an error")
 	}
 }

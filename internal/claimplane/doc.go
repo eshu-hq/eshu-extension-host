@@ -3,10 +3,11 @@
 
 // Package claimplane is the host-side remote claimed-service seam: claim,
 // heartbeat, terminal outcomes, and release over HTTP with a per-call
-// producer-grant check. It is the stdlib-only reduction of the in-tree
+// producer-grant check. It is the reduction of the in-tree
 // eshu go/internal/collector/extensionhost/remote/claim client (never
-// imported: this module stays dependency-free by design, enforced by
-// TestModuleImportsAreStdlibOnly).
+// imported). Its only external dependency is the eshu-sdk/otel W3C
+// transport wrapping outbound calls (client_telemetry.go); the wire
+// shapes below are hand-pinned literals.
 //
 // Wire mapping (spec-pinned routes, headers, envelope, ack, code
 // vocabulary, and ClaimNext request/response BODY field names —
@@ -100,8 +101,6 @@
 // FailureDetail, and every mutation sends the spec fenced epoch:
 // LeaseID holds the granted work item id and the fencing
 // token plus planned identity ride the Lease from the grant. The
-// claimplane package imports cutovercontract directly; the
-// whole-module boundary test (cmd/extension-host) carves this module
-// itself out of the stdlib-only guard, so no allowlist change was
-// needed.
+// claimplane package imports cutovercontract directly, under the
+// whole-module boundary test's own-module carve-out.
 package claimplane

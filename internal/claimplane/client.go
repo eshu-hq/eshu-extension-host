@@ -87,6 +87,9 @@ type Config struct {
 	// Clock supplies now for the observed_at stamp. Nil reads the wall
 	// clock (UTC) on every call.
 	Clock func() time.Time
+	// Transport is the optional base HTTP transport. It is always
+	// wrapped with W3C trace propagation (see client_telemetry.go).
+	Transport http.RoundTripper
 }
 
 // DefaultLeaseDuration is the commit-mutation hold when Config leaves it
@@ -155,7 +158,7 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 	return &Client{
 		baseURL:       base,
-		http:          &http.Client{Timeout: 30 * time.Second},
+		http:          newTelemetryHTTPClient(cfg.Transport),
 		prodID:        strings.TrimSpace(cfg.ProducerID),
 		version:       strings.TrimSpace(cfg.ProducerVersion),
 		instanceID:    strings.TrimSpace(cfg.CollectorInstanceID),

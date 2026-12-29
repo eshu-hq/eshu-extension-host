@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
 )
 
 // DefaultStderrLimit bounds one child stderr capture at 16 KiB. The
@@ -24,28 +26,21 @@ const maxStderrRecordBytes = 4 * 1024
 // launch failure, on a rune boundary.
 const maxStderrExcerpt = 512
 
-// InputLimitFigures are the byte figures a satellite prints on its
-// stderr record when a claim fails as input_limit_exceeded. They are
-// numbers only: the host relays an allowlist of three int64 keys and
-// never a satellite string, a raw line, or any other key.
-type InputLimitFigures struct {
-	InflatedBytes   int64
-	BudgetBytes     int64
-	CompressedBytes int64
-}
-
-// SeedFigures are the seed timing a satellite prints on its stderr
-// record when it serves a window. Numbers only, like the figures
-// above.
-type SeedFigures struct {
-	ReadMS  int64
-	Buckets int64
-	Bytes   int64
-}
+// Figure types ride the cutovercontract seam so the worker reads the
+// same definitions the adapter produces. They are numbers only: the
+// host relays allowlisted int64 keys and never a satellite string, a
+// raw line, or any other key.
+type (
+	// InputLimitFigures aliases the seam input-limit figures.
+	InputLimitFigures = cutovercontract.InputLimitFigures
+	// SeedFigures aliases the seam seed timing figures.
+	SeedFigures = cutovercontract.SeedFigures
+)
 
 // StderrFigures carries the validated numeric figures parsed from
-// child stderr. A nil group means the child printed no complete
-// record for it.
+// the child stderr tail ring. A nil group means the child printed no
+// complete record for it. AWS timings stream separately through the
+// bounded scanner and join at the runner.
 type StderrFigures struct {
 	InputLimit *InputLimitFigures
 	Seed       *SeedFigures
