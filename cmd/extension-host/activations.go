@@ -34,21 +34,23 @@ const (
 // activationSpec is one JSON entry in the file named by
 // ESHU_EXTENSIONHOST_ACTIVATIONS_PATH.
 type activationSpec struct {
-	InstanceID      string         `json:"instance_id"`
-	ProducerID      string         `json:"producer_id"`
-	ProducerVersion string         `json:"producer_version"`
-	ScopeKind       string         `json:"scope_kind"`
-	Scopes          string         `json:"scopes"`
-	ConfigHandle    string         `json:"config_handle"`
-	CollectorPath   string         `json:"collector_path"`
-	ComponentHome   string         `json:"component_home"`
-	ConfigPath      string         `json:"config_path"`
-	ExtensionConfig map[string]any `json:"extension_config"`
-	SDKProtocol     string         `json:"sdk_protocol"`
-	MaxResultPages  int            `json:"max_result_pages"`
-	PollInterval    string         `json:"poll_interval"`
-	LeaseTTL        string         `json:"lease_ttl"`
-	MaxAttempts     int            `json:"max_attempts"`
+	InstanceID       string         `json:"instance_id"`
+	ProducerID       string         `json:"producer_id"`
+	ProducerVersion  string         `json:"producer_version"`
+	ScopeKind        string         `json:"scope_kind"`
+	Scopes           string         `json:"scopes"`
+	ConfigHandle     string         `json:"config_handle"`
+	CollectorPath    string         `json:"collector_path"`
+	CollectorArgs    []string       `json:"collector_args"`
+	StdoutLimitBytes int64          `json:"stdout_limit_bytes"`
+	ComponentHome    string         `json:"component_home"`
+	ConfigPath       string         `json:"config_path"`
+	ExtensionConfig  map[string]any `json:"extension_config"`
+	SDKProtocol      string         `json:"sdk_protocol"`
+	MaxResultPages   int            `json:"max_result_pages"`
+	PollInterval     string         `json:"poll_interval"`
+	LeaseTTL         string         `json:"lease_ttl"`
+	MaxAttempts      int            `json:"max_attempts"`
 }
 
 // preparedActivation is one fully validated and wired worker loop ready to
@@ -186,6 +188,9 @@ func buildOneActivation(
 	if spec.MaxAttempts < 0 {
 		return preparedActivation{}, fmt.Errorf("%s[%d]: max_attempts must be non-negative", envActivationsPath, index)
 	}
+	if spec.StdoutLimitBytes < 0 {
+		return preparedActivation{}, fmt.Errorf("%s[%d]: stdout_limit_bytes must be non-negative", envActivationsPath, index)
+	}
 	pollInterval, err := parseActivationDuration(index, "poll_interval", spec.PollInterval, defaultActivationPollInterval)
 	if err != nil {
 		return preparedActivation{}, err
@@ -232,6 +237,8 @@ func buildOneActivation(
 		wcfg: wcfg,
 		runner: adapter.ProcessRunner{
 			Path:        collectorPath,
+			Args:        append([]string(nil), spec.CollectorArgs...),
+			StdoutLimit: spec.StdoutLimitBytes,
 			StderrLimit: adapter.DefaultStderrLimit,
 			ScrubEnv:    githubapp.ScrubEnvVars(),
 		},

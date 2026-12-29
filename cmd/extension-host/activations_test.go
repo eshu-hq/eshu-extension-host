@@ -259,3 +259,76 @@ func TestResolveActivationScopesFallbackMatrix(t *testing.T) {
 		}
 	}
 }
+
+func TestActivationRunnerArgsAndStdoutLimit(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "collector")
+	writeTestExecutable(t, bin)
+	raw := `[
+		{
+			"instance_id": "tempo-cx-qa",
+			"producer_id": "dev.eshu.collector.tempo",
+			"producer_version": "0.1.3",
+			"scopes": "tempo",
+			"scope_kind": "trace_source",
+			"config_handle": "rehearsal:tempo",
+			"collector_path": "` + bin + `",
+			"collector_args": ["--sdk-stdio"],
+			"stdout_limit_bytes": 67108864,
+			"extension_config": {"targets": []}
+		}
+	]`
+	path := writeActivationsFile(t, raw)
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	acts, err := buildMultiActivations(getenvWith(map[string]string{
+		envClaimPlaneURL:   "http://claim-plane:8080",
+		envActivationsPath: path,
+	}), nil, false, logger, io.Discard)
+	if err != nil {
+		t.Fatalf("buildMultiActivations() error = %v", err)
+	}
+	if len(acts) != 1 {
+		t.Fatalf("len(acts) = %d, want 1", len(acts))
+	}
+	if len(acts[0].runner.Args) != 1 || acts[0].runner.Args[0] != "--sdk-stdio" {
+		t.Fatalf("runner.Args = %v, want [--sdk-stdio]", acts[0].runner.Args)
+	}
+	if acts[0].runner.StdoutLimit != 67108864 {
+		t.Fatalf("runner.StdoutLimit = %d, want 67108864", acts[0].runner.StdoutLimit)
+	}
+
+	negRaw := `[{"instance_id":"a","producer_id":"p","producer_version":"1","config_handle":"h","collector_path":"` + bin + `","stdout_limit_bytes":-1,"extension_config":{}}]`
+	if _, err := buildMultiActivations(getenvWith(map[string]string{
+		envClaimPlaneURL:   "http://claim-plane:8080",
+		envActivationsPath: writeActivationsFile(t, negRaw),
+	}), nil, false, logger, io.Discard); err == nil || !strings.Contains(err.Error(), "stdout_limit_bytes") {
+		t.Fatalf("negative stdout_limit_bytes error = %v, want stdout_limit_bytes error", err)
+	}
+}
+
+func TestSingleActivationRunnerArgsAndStdoutLimitEnv(t *testing.T) {
+	args, err := resolveCollectorArgs(getenvWith(map[string]string{}))
+	if err != nil || len(args) != 0 {
+		t.Fatalf("empty args = (%v, %v), want (nil, nil)", args, err)
+	}
+	args, err = resolveCollectorArgs(getenvWith(map[string]string{envCollectorArgs: `["--sdk-stdio"]`}))
+	if err != nil || len(args) != 1 || args[0] != "--sdk-stdio" {
+		t.Fatalf("valid args = (%v, %v), want ([--sdk-stdio], nil)", args, err)
+	}
+	if _, err := resolveCollectorArgs(getenvWith(map[string]string{envCollectorArgs: `not-json`})); err == nil || !strings.Contains(err.Error(), envCollectorArgs) {
+		t.Fatalf("invalid args error = %v, want %s", err, envCollectorArgs)
+	}
+
+	limit, err := resolveStdoutLimit(getenvWith(map[string]string{}))
+	if err != nil || limit != 0 {
+		t.Fatalf("empty limit = (%d, %v), want (0, nil)", limit, err)
+	}
+	limit, err = resolveStdoutLimit(getenvWith(map[string]string{envStdoutLimitBytes: "67108864"}))
+	if err != nil || limit != 67108864 {
+		t.Fatalf("valid limit = (%d, %v), want (67108864, nil)", limit, err)
+	}
+	for _, bad := range []string{"0", "-5", "abc"} {
+		if _, err := resolveStdoutLimit(getenvWith(map[string]string{envStdoutLimitBytes: bad})); err == nil || !strings.Contains(err.Error(), envStdoutLimitBytes) {
+			t.Fatalf("bad limit %q error = %v, want %s", bad, err, envStdoutLimitBytes)
+		}
+	}
+}

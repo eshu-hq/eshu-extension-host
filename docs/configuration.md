@@ -143,8 +143,12 @@ Notes on specific variables:
   When set, the file must hold a non-empty JSON array of activation
   objects (`instance_id`, `producer_id`, `producer_version`,
   `scope_kind`, `scopes`, `config_handle`, `collector_path`,
+  `collector_args`, `stdout_limit_bytes`,
   `component_home`, `config_path`, `extension_config`, `sdk_protocol`,
   `max_result_pages`, `poll_interval`, `lease_ttl`, `max_attempts`).
+  Single-activation mode also accepts optional
+  `ESHU_EXTENSIONHOST_COLLECTOR_ARGS` (JSON string array) and
+  `ESHU_EXTENSIONHOST_STDOUT_LIMIT_BYTES` (positive integer).
   Startup fails closed on an empty list, duplicate `instance_id`,
   missing required fields, or unexecutable collector path before opening
   the admin listener, then runs one `worker.Loop` goroutine per

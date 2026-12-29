@@ -15,6 +15,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -43,9 +44,11 @@ import (
 // explicit path wins, the component home backs it up, and neither
 // resolving means startup fails closed instead of deriving silently.
 const (
-	envCutoverEnabled = "ESHU_EXTENSIONHOST_CUTOVER_ENABLED"
-	envCollectorPath  = "ESHU_EXTENSIONHOST_COLLECTOR_PATH"
-	envComponentHome  = "ESHU_COMPONENT_HOME"
+	envCutoverEnabled   = "ESHU_EXTENSIONHOST_CUTOVER_ENABLED"
+	envCollectorPath    = "ESHU_EXTENSIONHOST_COLLECTOR_PATH"
+	envCollectorArgs    = "ESHU_EXTENSIONHOST_COLLECTOR_ARGS"
+	envStdoutLimitBytes = "ESHU_EXTENSIONHOST_STDOUT_LIMIT_BYTES"
+	envComponentHome    = "ESHU_COMPONENT_HOME"
 )
 
 // cutoverEnabledByEnv resolves the environment half of the cutover gate
@@ -310,8 +313,18 @@ func buildSingleActivation(
 	if err != nil {
 		return preparedActivation{}, err
 	}
+	collectorArgs, err := resolveCollectorArgs(getenv)
+	if err != nil {
+		return preparedActivation{}, err
+	}
+	stdoutLimit, err := resolveStdoutLimit(getenv)
+	if err != nil {
+		return preparedActivation{}, err
+	}
 	runner := adapter.ProcessRunner{
 		Path:        collectorPath,
+		Args:        collectorArgs,
+		StdoutLimit: stdoutLimit,
 		StderrLimit: adapter.DefaultStderrLimit,
 		ScrubEnv:    githubapp.ScrubEnvVars(),
 	}
@@ -324,6 +337,34 @@ func buildSingleActivation(
 		runner: runner,
 		plane:  routePlane(plane, committer),
 	}, nil
+}
+
+// resolveCollectorArgs parses the optional JSON string array in
+// ESHU_EXTENSIONHOST_COLLECTOR_ARGS for single-activation mode.
+func resolveCollectorArgs(getenv func(string) string) ([]string, error) {
+	raw := strings.TrimSpace(getenv(envCollectorArgs))
+	if raw == "" {
+		return nil, nil
+	}
+	var args []string
+	if err := json.Unmarshal([]byte(raw), &args); err != nil {
+		return nil, fmt.Errorf("%s must be a JSON string array", envCollectorArgs)
+	}
+	return args, nil
+}
+
+// resolveStdoutLimit parses the optional positive byte limit in
+// ESHU_EXTENSIONHOST_STDOUT_LIMIT_BYTES for single-activation mode.
+func resolveStdoutLimit(getenv func(string) string) (int64, error) {
+	raw := strings.TrimSpace(getenv(envStdoutLimitBytes))
+	if raw == "" {
+		return 0, nil
+	}
+	limit, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || limit <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", envStdoutLimitBytes)
+	}
+	return limit, nil
 }
 
 // runEnabled builds the enabled flow and runs one worker loop per activation
