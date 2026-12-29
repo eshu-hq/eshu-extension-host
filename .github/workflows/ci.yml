@@ -11,13 +11,15 @@
 # `ci-complete` aggregator. Only `ci-complete` is ever required in a ruleset.
 #
 # Effective lane set inside `lanes`: lint, test, race, shell, image,
-# boundary, govulncheck, gosec, actionlint.
+# boundary, govulncheck, gosec, actionlint, docs-check (default-on in
+# the reusable; requires AGENTS.md, docs/reference/telemetry.md, and
+# doc.go per Go package).
 #
 # Pinned actions (re-verify with git ls-remote when auditing; Dependabot
 # github-actions proposes bumps, weekly grouped):
 #   actions/checkout v7.0.1              3d3c42e5aac5ba805825da76410c181273ba90b1
 #   dorny/paths-filter v4                ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d
-#   eshu-hq/.github v3                   fecda785da16a7f265ee1cde2752434ca263118e
+#   eshu-hq/.github v3                   84ec542767d3c917279e78f09f7a8b15092ce055
 # Go tools (passed as inputs; hash-verified by the toolchain on install):
 #   golangci-lint v2.13.0 (config in .golangci.yml)
 #   govulncheck v1.9.0, run with -scan package (Go 1.26 SSA-safe)
@@ -123,7 +125,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: eshu-hq/.github/.github/workflows/go-collector-ci.yml@fecda785da16a7f265ee1cde2752434ca263118e # v3
+    uses: eshu-hq/.github/.github/workflows/go-collector-ci.yml@84ec542767d3c917279e78f09f7a8b15092ce055 # v3
     with:
       module: extension-host
       go-version-file: go.mod
@@ -167,11 +169,26 @@ jobs:
           echo "FAIL: claim enablement started the dark binary"; exit 1
         fi
       run-boundary: ${{ github.event_name != 'pull_request' || needs.changes.outputs.go == 'true' || needs.changes.outputs.misc == 'true' || needs.changes.outputs.workflows == 'true' }}
-      # Enforce stdlib-only module closure, clean git diff whitespace, and
-      # the import-boundary guards.
+      # Enforce the SDK-telemetry-only build closure (#48): the three
+      # pinned eshu-sdk modules are the only direct external surface;
+      # the linked package closure may additionally carry their OTEL /
+      # Prometheus transitive roots. Eshu core, other eshu-sdk modules,
+      # cross-collector code, parsers, DB/graph drivers, cloud SDKs,
+      # and JWT libraries fail the lane. Checks run over `go list
+      # -deps` (packages actually linked), not the module graph, whose
+      # test-only entries would false-positive.
       boundary-command: |
         set -euo pipefail
-        [ "$(go list -m all)" = "github.com/eshu-hq/eshu-extension-host" ]
+        mods="$(go list -m all)"
+        grep -qx 'github.com/eshu-hq/eshu-sdk/otel v0.1.0' <<<"$mods"
+        grep -qx 'github.com/eshu-hq/eshu-sdk/collector v0.5.0' <<<"$mods"
+        grep -qx 'github.com/eshu-hq/eshu-sdk/runtimecontract v0.5.0' <<<"$mods"
+        deps="$(go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./... | sed '/^$/d' | sort -u)"
+        if grep -Eq '^github\.com/eshu-hq/eshu(/|$)|^github\.com/eshu-hq/eshu-(collector|parser|workflow|api|mcp|console)|^github\.com/jackc/|^github\.com/neo4j/|aws-sdk-go|golang-jwt|^github\.com/lib/pq|^go\.mongodb\.org/' <<<"$deps"; then
+          echo "FAIL: banned package in build closure"; exit 1
+        fi
+        bad="$(grep -Ev '^github\.com/eshu-hq/eshu-extension-host(/|$)|^github\.com/eshu-hq/eshu-sdk/collector(/|$)|^github\.com/eshu-hq/eshu-sdk/otel$|^github\.com/eshu-hq/eshu-sdk/runtimecontract(/|$)|^go\.opentelemetry\.io/|^github\.com/prometheus/|^github\.com/(beorn7|cenkalti|cespare|felixge|go-logr|grpc-ecosystem|munnerz|pandatix)/|^github\.com/google/uuid|^golang\.org/x/(net|sys|text)(/|$)|^google\.golang\.org/(grpc|protobuf|genproto)(/|$)' <<<"$deps" || true)"
+        if [ -n "$bad" ]; then echo "FAIL: unallowlisted build deps:"; echo "$bad"; exit 1; fi
         git diff --check
         go test ./cmd/extension-host -run 'TestImportBoundary|TestIsStdlibImport|TestOwnModuleAllowlist|TestModuleImportsAreAllowlisted' -count=1 -v
       run-govulncheck: ${{ github.event_name != 'pull_request' || needs.changes.outputs.deps == 'true' || needs.changes.outputs.workflows == 'true' }}

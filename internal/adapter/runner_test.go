@@ -2,9 +2,9 @@
 // Copyright (c) 2026 eshu-hq
 
 // Adapter acceptance for the dark extension host (eshu-hq/eshu#8877):
-// ProcessRunner speaks the worker-loop runner seam over stdio using only
-// the standard library. Child processes are POSIX sh scripts so the suite
-// runs anywhere sh exists, including with -race and GOMAXPROCS=2.
+// ProcessRunner speaks the worker-loop runner seam over stdio. Child
+// processes are POSIX sh scripts so the suite runs anywhere sh exists,
+// including with -race and GOMAXPROCS=2.
 package adapter
 
 import (
@@ -15,11 +15,10 @@ import (
 	"time"
 )
 
-// contractRunner mirrors cutovercontract.Runner method-for-method. The
-// adapter package stays importable by the stdlib-only dark binary, so it
-// cannot import the contract package (see cmd/extension-host
-// TestModuleImportsAreStdlibOnly); this assignment proves the method set
-// matches the seam the worker-loop lane will bind against.
+// contractRunner mirrors cutovercontract.Runner method-for-method;
+// this assignment proves the method set matches the seam the worker
+// loop binds against (runner_detailed_test.go asserts the DetailedRunner
+// upgrade against the real contract types).
 type contractRunner interface {
 	RunCollector(ctx context.Context, contractJSON []byte) (resultJSON []byte, err error)
 }

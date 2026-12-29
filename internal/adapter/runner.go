@@ -44,51 +44,86 @@ type ProcessRunner struct {
 	// the collector child process (for example host GitHub App private
 	// key credentials). Names match exactly; blank entries are ignored.
 	ScrubEnv []string
+	// CollectorKind is the claimed collector kind this runner serves.
+	// The streaming AWS stderr timing scanner is allocated only for
+	// the "aws" kind; every other kind never scans.
+	CollectorKind string
+	// AllowOTLPHeaders explicitly opts into passing sensitive
+	// OTEL_EXPORTER_OTLP_*HEADERS variables to the child. Default
+	// false withholds them; see childEnv.
+	AllowOTLPHeaders bool
 }
 
 // RunCollector writes contractJSON to the child stdin, reads bounded
 // stdout, strict-decodes exactly one JSON value, and returns the raw
-// result bytes. Output past the limit fails closed with a truncation
-// error; trailing data after the first JSON value is rejected; every
-// returned error is scrubbed of secret-looking values. Child stderr is
-// captured in a bounded tail ring and relayed on failure as structured
-// redacted diagnostics (byte counts, the last redacted line, validated
-// numeric figures) instead of being discarded silently. Cancelling ctx
-// kills the child and returns ctx.Err().
+// result bytes. It is RunCollectorDetailed without the diagnostics.
 func (r ProcessRunner) RunCollector(ctx context.Context, contractJSON []byte) ([]byte, error) {
+	outcome, err := r.RunCollectorDetailed(ctx, contractJSON)
+	if err != nil {
+		return nil, err
+	}
+	return outcome.Result, nil
+}
+
+// RunCollectorDetailed is RunCollector plus the per-call stderr
+// diagnostics: validated numeric figures from the bounded tail ring
+// and, for aws claims, the streaming AWS timing scanner aggregate.
+// Output past the limit fails closed with a truncation error;
+// trailing data after the first JSON value is rejected; every
+// returned error is scrubbed of secret-looking values. On failure the
+// outcome still carries the diagnostics gathered so far. Cancelling
+// ctx kills the child and returns ctx.Err(). The child environment
+// carries the active span's TRACEPARENT/TRACESTATE and allowlisted
+// OTLP exporter variables (see childEnv).
+func (r ProcessRunner) RunCollectorDetailed(ctx context.Context, contractJSON []byte) (RunOutcome, error) {
 	if strings.TrimSpace(r.Path) == "" {
-		return nil, errors.New(redactSecrets("adapter command is required"))
+		return RunOutcome{}, errors.New(redactSecrets("adapter command is required"))
 	}
 	// #nosec G204 -- r.Path and r.Args come from deploy-time operator config
 	// (ESHU_EXTENSIONHOST_COLLECTOR_PATH), never from claim payloads or
 	// network input; per-claim data is passed strictly on stdin with no
 	// shell interpolation.
 	cmd := exec.CommandContext(ctx, r.Path, r.Args...)
-	if len(r.ScrubEnv) > 0 {
-		cmd.Env = scrubbedEnviron(os.Environ(), r.ScrubEnv)
-	}
+	cmd.Env = r.childEnv(ctx, os.Environ())
 	cmd.Stdin = bytes.NewReader(contractJSON)
-	stderr := newRingBuffer(r.effectiveStderrLimit())
+	stderr := newStderrCapture(r.CollectorKind, r.effectiveStderrLimit())
 	cmd.Stderr = stderr
 	stdout := newLimitedBuffer(r.effectiveLimit())
 	cmd.Stdout = stdout
 
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return RunOutcome{Diagnostics: r.diagnostics(stderr)}, ctx.Err()
 		}
-		return nil, errors.New(redactSecrets(fmt.Sprintf("adapter process failed: %v (%s)",
+		return RunOutcome{Diagnostics: r.diagnostics(stderr)}, errors.New(redactSecrets(fmt.Sprintf("adapter process failed: %v (%s)",
 			err, stderrExcerpt(stderr.Bytes(), stderr.Truncated(), stderr.Total(), parseStderrFigures(stderr.Bytes())))))
 	}
 	if stdout.truncated {
-		return nil, fmt.Errorf(
+		return RunOutcome{Diagnostics: r.diagnostics(stderr)}, fmt.Errorf(
 			"adapter stdout limit exceeded: observed_bytes=%d limit_bytes=%d: raise StdoutLimit or narrow the claim scope: %s",
 			stdout.total,
 			stdout.limit,
 			errTruncatedText,
 		)
 	}
-	return strictDecode(stdout.buf.Bytes())
+	result, err := strictDecode(stdout.buf.Bytes())
+	if err != nil {
+		return RunOutcome{Diagnostics: r.diagnostics(stderr)}, err
+	}
+	return RunOutcome{Result: result, Diagnostics: r.diagnostics(stderr)}, nil
+}
+
+// diagnostics assembles the per-call stderr diagnostics from the
+// capture: tail-ring figures, AWS scanner aggregate, and byte bounds.
+func (r ProcessRunner) diagnostics(stderr *stderrCapture) StderrDiagnostics {
+	figures := parseStderrFigures(stderr.Bytes())
+	return StderrDiagnostics{
+		InputLimit: figures.InputLimit,
+		Seed:       figures.Seed,
+		AWS:        stderr.awsTimings(),
+		Bytes:      stderr.Total(),
+		Truncated:  stderr.Truncated(),
+	}
 }
 
 // effectiveLimit resolves the stdout cap for one call.

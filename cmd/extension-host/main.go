@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -103,9 +102,13 @@ func claimsBit(enabled bool) int {
 
 // newMux wires the only three routes the binary serves. There is no
 // claim, admission, or mutation surface: unknown paths are 404. The
-// health and metrics shapes expose the cutover gate so an operator can
-// tell dark from enabled without reading flags.
-func newMux(buildVersion string, startedAt time.Time, enabled bool) *http.ServeMux {
+// health shape exposes the cutover gate so an operator can tell dark
+// from enabled without reading flags. /metrics is the OTEL runtime's
+// Prometheus handler over the private registry (extension_host_*
+// gauges plus the eshu_dp_component_extension_* family); a nil
+// handler 404s so an unbootstrapped telemetry stack never serves a
+// hand-rolled exposition.
+func newMux(buildVersion string, enabled bool, metrics http.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
 	status := fmt.Sprintf(`{"status":"ok","mode":%q,"claims_enabled":%d,"version":%q}`+"\n",
 		modeName(enabled), claimsBit(enabled), buildVersion)
@@ -117,30 +120,17 @@ func newMux(buildVersion string, startedAt time.Time, enabled bool) *http.ServeM
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, status)
 	})
-	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		uptime := int64(time.Since(startedAt).Seconds())
-		if uptime < 0 {
-			uptime = 0
-		}
-		_, _ = fmt.Fprintf(w, "# HELP extension_host_build_info Stamped build version.\n")
-		_, _ = fmt.Fprintf(w, "# TYPE extension_host_build_info gauge\n")
-		_, _ = fmt.Fprintf(w, "extension_host_build_info{version=%q} 1\n", buildVersion)
-		_, _ = fmt.Fprintf(w, "# HELP extension_host_claims_enabled Whether the claim flow is enabled.\n")
-		_, _ = fmt.Fprintf(w, "# TYPE extension_host_claims_enabled gauge\n")
-		_, _ = fmt.Fprintf(w, "extension_host_claims_enabled %d\n", claimsBit(enabled))
-		_, _ = fmt.Fprintf(w, "# HELP extension_host_uptime_seconds Seconds since process start.\n")
-		_, _ = fmt.Fprintf(w, "# TYPE extension_host_uptime_seconds counter\n")
-		_, _ = fmt.Fprintf(w, "extension_host_uptime_seconds %d\n", uptime)
-	})
+	if metrics != nil {
+		mux.Handle("/metrics", metrics)
+	}
 	return mux
 }
 
 // serve runs the admin listener until ctx is done, then shuts down
 // gracefully. The listener is passed in so a bad address fails before any
 // goroutine starts.
-func serve(ctx context.Context, ln net.Listener, buildVersion string, startedAt time.Time, enabled bool) error {
-	srv := &http.Server{Handler: newMux(buildVersion, startedAt, enabled), ReadHeaderTimeout: 5 * time.Second}
+func serve(ctx context.Context, ln net.Listener, handler http.Handler) error {
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	done := make(chan error, 1)
 	go func() {
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
@@ -178,9 +168,20 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 		_, _ = fmt.Fprintf(stdout, "extension-host %s\n", version)
 		return 0
 	}
-	logger := slog.New(slog.NewJSONHandler(stderr, nil))
+	startedAt := time.Now()
+	telem, err := bootstrapTelemetry(ctx, stderr, version, cfg.claimsEnabled, startedAt)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "extension-host: %v\n", err)
+		return 1
+	}
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		telem.shutdown(shutCtx)
+	}()
+	logger := telem.logger()
 	if cfg.claimsEnabled {
-		return runEnabled(ctx, cfg, logger, stderr)
+		return runEnabled(ctx, cfg, logger, stderr, telem)
 	}
 	ln, err := net.Listen("tcp", cfg.adminListen)
 	if err != nil {
@@ -192,7 +193,7 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 		"event_name", "runtime.startup.ready",
 		"mode", "dark", "claims_enabled", false,
 		"addr", ln.Addr().String(), "version", version)
-	if err := serve(ctx, ln, version, time.Now(), false); err != nil {
+	if err := serve(ctx, ln, newMux(version, false, telem.metricsHandler())); err != nil {
 		logger.Error("admin server failed", "event_name", "runtime.serve.failed", "error", err)
 		return 1
 	}

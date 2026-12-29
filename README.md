@@ -96,6 +96,7 @@ without committing results.
 | [docs/README.md](docs/README.md) | Documentation index: start here |
 | [docs/configuration.md](docs/configuration.md) | Quick start (idle and enabled), flags, environment variables, and the cutover gate |
 | [docs/operate.md](docs/operate.md) | Container image, health/metrics/logs, troubleshooting, release, and local checks |
+| [docs/reference/telemetry.md](docs/reference/telemetry.md) | Metrics (`eshu_dp_component_extension_*` parity plus satellite replay), spans, canonical logs, and the stderr timing relay |
 | [docs/contracts.md](docs/contracts.md) | The claim contract and the `v1alpha1` / `v1alpha3` protocol boundary |
 | [docs/architecture.md](docs/architecture.md) | Where the host sits in Eshu, stateless boundaries, and Mermaid diagrams |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Local gates, coverage floor, and CI lanes |
@@ -122,9 +123,11 @@ claims out. This host is a client of it.
 
 ## Development
 
-Go `1.26.12` (pinned in `go.mod`, no external dependencies). Run
-`make ci` for lint, tests, and the race suite with its coverage
-floor.
+Go `1.26.12` (pinned in `go.mod`). The only external modules are the
+published SDK telemetry stack (`eshu-sdk/otel`, `collector`,
+`runtimecontract`) and its OTEL/Prometheus transitives, locked by the
+import-boundary tests and CI. Run `make ci` for lint, tests, and the
+race suite with its coverage floor.
 
 ## Contributing, security, license
 

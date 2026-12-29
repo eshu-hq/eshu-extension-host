@@ -29,13 +29,14 @@ when `govulncheck` or `gosec` fails).
 | `lanes / race` | Go sources, `misc`, workflow changes (plus a coverage artifact and the floor check; excludes the fixtures/shell triggers `test` has) |
 | `lanes / shell` | Shell script (`*.sh`) changes |
 | `lanes / image` | `Dockerfile`/`.dockerignore`, Go sources, `misc`, workflow changes (build only, no push; asserts digest pins, the idle default posture, and the VERSION stamp) |
-| `lanes / boundary` | Go sources, `misc`, workflow changes (stdlib-only closure, `git diff --check`, import boundary tests) |
+| `lanes / boundary` | Go sources, `misc`, workflow changes (SDK-telemetry-only build closure over `go list -deps`, `git diff --check`, import boundary tests) |
+| `lanes / docs-check` | Default-on in the reusable workflow, including docs-only PRs (requires `AGENTS.md`, `docs/reference/telemetry.md`, `doc.go` per Go package, valid doc links) |
 | `lanes / govulncheck` | Dependency changes (`go.mod`/`go.sum`), workflow changes; files an issue on scheduled failure |
 | `lanes / gosec` | Go sources, `misc`, workflow changes; advisory on PRs, blocking on schedule, SARIF upload on non-PR events only |
 | `lanes / actionlint` | Workflow changes |
 | `ci-complete` | Always; fails on any needed job failure, passes on legitimate skips |
 
-Docs-only PRs run no lane and stay mergeable through `ci-complete`.
+Docs-only PRs still run `docs-check` and stay mergeable through `ci-complete`.
 
 ## Coverage floor
 

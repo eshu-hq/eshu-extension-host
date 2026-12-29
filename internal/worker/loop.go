@@ -16,6 +16,8 @@ import (
 
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
 	"github.com/eshu-hq/eshu-extension-host/internal/registry"
+	"github.com/eshu-hq/eshu-sdk/collector"
+	"github.com/eshu-hq/eshu-sdk/runtimecontract/telemetrycontract"
 )
 
 // childRequest is the full extension request handed to the collector
@@ -39,6 +41,12 @@ type childRequest struct {
 	// stays byte-identical to the legacy single-call request, so
 	// satellites that never paginate never observe it.
 	Continuation *pageContinuation `json:"continuation,omitempty"`
+	// TraceContext carries the host claim span's W3C context on
+	// v1alpha3/v1alpha4 requests only. The SDK rejects it on
+	// v1alpha1/v1alpha2, so it stays nil there (omitempty keeps those
+	// requests byte-identical) and the child joins the trace through
+	// TRACEPARENT/TRACESTATE env vars instead.
+	TraceContext *collector.TraceContext `json:"trace_context,omitempty"`
 }
 
 // childClaim is the claimed-epoch half of the child request. SourceSystem
@@ -179,6 +187,11 @@ func Loop(ctx context.Context, cfg Config, runner cutovercontract.Runner, plane 
 				Message:   "worker: claim grant missing required source_system",
 				Operation: "claim_validation",
 			})
+			recordClaimResult(ctx, cfg, claimResultRecord{
+				origin:       telemetrycontract.ExtensionStatusOriginHost,
+				state:        terminalResultState,
+				failureClass: "invalid_grant",
+			})
 			continue
 		}
 		serveOne(ctx, cfg, runner, plane, lease)
@@ -251,6 +264,8 @@ const maxLoggedResultState = 64
 // failing it. Cancellation abandons the outcome calls; the held lease
 // expires plane-side.
 func serveOne(ctx context.Context, cfg Config, runner cutovercontract.Runner, plane cutovercontract.ClaimPlane, lease cutovercontract.Lease) {
+	ctx, span := startClaimSpan(ctx, cfg, lease)
+	defer span.End()
 	done := make(chan struct{})
 	go heartbeatLoop(ctx, plane, lease, cfg.HeartbeatInterval, done)
 	enriched, enrichFail := enrichClaim(ctx, cfg, plane, lease)
@@ -262,36 +277,45 @@ func serveOne(ctx context.Context, cfg Config, runner cutovercontract.Runner, pl
 		failClaim(ctx, cfg, plane, lease, *enrichFail)
 		return
 	}
-	contract := contractForEnriched(cfg, lease, enriched)
-	result, runErr := runner.RunCollector(ctx, contract)
+	contract := contractForTraced(ctx, cfg, lease, enriched)
+	outcome, runErr := runDetailed(ctx, runner, contract)
 	if runErr != nil {
 		close(done)
 		if ctx.Err() != nil {
 			return
 		}
-		failClaim(ctx, cfg, plane, lease, failureFor(runErr, "collector_run", "retryable"))
+		failure := failureFor(runErr, "collector_run", "retryable")
+		failure.diagnostics = outcome.Diagnostics
+		failClaim(ctx, cfg, plane, lease, failure)
 		return
 	}
+	result := outcome.Result
+	diagnostics := outcome.Diagnostics
 	assembled := result
 	if cfg.paged() {
 		// The heartbeat stays up across every continuation call:
-		// done closes only once collectPages returns, so a long
+		// done closes only once collectPagesDetailed returns, so a long
 		// page stream renews the held lease instead of letting it
 		// lapse mid-stream.
-		paged, err := collectPages(ctx, cfg, runner, contract, result)
+		paged, pagedDiag, err := collectPagesDetailed(ctx, cfg, runner, contract, outcome)
 		close(done)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			failClaim(ctx, cfg, plane, lease, continuationFailure(err))
+			failure := continuationFailure(err)
+			failure.diagnostics = pagedDiag
+			failClaim(ctx, cfg, plane, lease, failure)
 			return
 		}
 		assembled = paged
+		diagnostics = pagedDiag
 	} else {
 		close(done)
 		if violation := singleCallPageViolation(result); violation != nil {
-			failClaim(ctx, cfg, plane, lease, pageFailure(violation))
+			failure := pageFailure(violation)
+			failure.diagnostics = diagnostics
+			failClaim(ctx, cfg, plane, lease, failure)
 			return
 		}
 	}
@@ -300,27 +324,46 @@ func serveOne(ctx context.Context, cfg Config, runner cutovercontract.Runner, pl
 	// any commit call or state verdict. The denial wraps the seam
 	// sentinel, so the outcome partition routes it terminal.
 	if err := authorizeResultEmission(cfg, assembled); err != nil {
-		failClaim(ctx, cfg, plane, lease, failureFor(err, "emission_grant_check", "grant_denied"))
+		failure := failureFor(err, "emission_grant_check", "grant_denied")
+		failure.diagnostics = diagnostics
+		failClaim(ctx, cfg, plane, lease, failure)
 		return
 	}
 	result = assembled
-	if parsed := parseSatelliteResult(result); parsed.State != completeResultState {
-		failClaim(ctx, cfg, plane, lease, satelliteFailure(parsed))
+	parsed := parseSatelliteResult(result)
+	if parsed.State != completeResultState {
+		failure := satelliteFailure(parsed)
+		failure.diagnostics = diagnostics
+		failClaim(ctx, cfg, plane, lease, failure)
 		return
 	}
 	if err := plane.CommitClaimFacts(ctx, lease, result); err != nil {
 		if ctx.Err() != nil {
 			return
 		}
-		failClaim(ctx, cfg, plane, lease, failureFor(err, "commit_claim_facts", "retryable"))
+		failure := failureFor(err, "commit_claim_facts", "retryable")
+		failure.parsed = &parsed
+		failure.diagnostics = diagnostics
+		failClaim(ctx, cfg, plane, lease, failure)
 		return
 	}
 	if err := plane.Complete(ctx, lease, result); err != nil {
 		if ctx.Err() != nil {
 			return
 		}
-		failClaim(ctx, cfg, plane, lease, failureFor(err, "complete_claim", "retryable"))
+		failure := failureFor(err, "complete_claim", "retryable")
+		failure.parsed = &parsed
+		failure.diagnostics = diagnostics
+		failClaim(ctx, cfg, plane, lease, failure)
+		return
 	}
+	recordClaimResult(ctx, cfg, claimResultRecord{
+		origin:       telemetrycontract.ExtensionStatusOriginSDK,
+		state:        completeResultState,
+		failureClass: parsed.failureClass(""),
+		parsed:       &parsed,
+		diagnostics:  diagnostics,
+	})
 }
 
 // heartbeatLoop renews the held lease until done closes or ctx ends. A
@@ -352,9 +395,17 @@ func contractFor(cfg Config, lease cutovercontract.Lease) []byte {
 	return contractForEnriched(cfg, lease, claimEnrichment{config: cloneExtensionConfig(cfg.ExtensionConfig)})
 }
 
+// contractForTraced renders the child request under the claim span:
+// trace_context rides the JSON body only on v1alpha3/v1alpha4.
+func contractForTraced(ctx context.Context, cfg Config, lease cutovercontract.Lease, enriched claimEnrichment) []byte {
+	enriched.traceContext = traceContextFor(ctx, cfg)
+	return contractForEnriched(cfg, lease, enriched)
+}
+
 func contractForEnriched(cfg Config, lease cutovercontract.Lease, enriched claimEnrichment) []byte {
 	raw, err := json.Marshal(childRequest{
 		ProtocolVersion: cfg.protocolVersion(),
+		TraceContext:    enriched.traceContext,
 		Claim: childClaim{
 			ComponentID:   cfg.ProducerID,
 			InstanceID:    cfg.CollectorInstanceID,

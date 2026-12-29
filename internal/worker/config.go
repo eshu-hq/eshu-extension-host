@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/eshu-hq/eshu-extension-host/internal/registry"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // TokenProvider mints one host-side GitHub App installation token for a
@@ -161,6 +162,15 @@ type Config struct {
 	// and derived Go reachability targets. Set by the host process from
 	// ESHU_GITHUB_APP_* credentials, never exposed in child env.
 	TokenProvider TokenProvider
+	// Telemetry records component-extension status/result metrics and
+	// replays validated satellite telemetry deltas. Set by the host
+	// process from its OTEL bootstrap; nil records nothing (the
+	// per-claim result log line still emits through Logger).
+	Telemetry TelemetryRecorder
+	// Tracer starts the collector.claimed_run span wrapping one held
+	// claim. Set by the host process from its OTEL bootstrap; nil
+	// starts no span (an inherited span context still propagates).
+	Tracer trace.Tracer
 }
 
 // maxAttempts resolves the effective attempt budget.

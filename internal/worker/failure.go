@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
+	"github.com/eshu-hq/eshu-sdk/collector"
+	"github.com/eshu-hq/eshu-sdk/runtimecontract/telemetrycontract"
 )
 
 // terminalResultState is the one satellite result state that routes
@@ -52,13 +54,35 @@ type satelliteStatus struct {
 	Class             string `json:"class"`
 	FailureClass      string `json:"failure_class"`
 	RetryAfterSeconds int    `json:"retry_after_seconds"`
+	Partial           bool   `json:"partial"`
+	WarningCount      int    `json:"warning_count"`
+	FactCount         int    `json:"fact_count"`
+	SourceLatencyMS   int    `json:"source_latency_ms"`
 }
 
 // satelliteResult is the read-subset of one collector result this host
-// routes on: the top-level state plus its status entries.
+// routes and records telemetry on: the top-level state, its status
+// entries, and its raw telemetry delta for host replay. Telemetry stays
+// raw on purpose: a malformed delta must never wedge result routing
+// (it decodes best-effort in telemetryDelta and simply does not replay).
 type satelliteResult struct {
-	State    string            `json:"state"`
-	Statuses []satelliteStatus `json:"statuses"`
+	State     string            `json:"state"`
+	Statuses  []satelliteStatus `json:"statuses"`
+	Telemetry json.RawMessage   `json:"telemetry"`
+}
+
+// telemetryDelta best-effort decodes the result's telemetry delta. A
+// missing or malformed delta returns nil: replay is observability,
+// never a claim gate.
+func (r satelliteResult) telemetryDelta() *collector.Telemetry {
+	if len(r.Telemetry) == 0 || string(r.Telemetry) == "null" {
+		return nil
+	}
+	var delta collector.Telemetry
+	if err := json.Unmarshal(r.Telemetry, &delta); err != nil {
+		return nil
+	}
+	return &delta
 }
 
 // parseSatelliteResult decodes the routing subset of a collector
@@ -197,6 +221,14 @@ type claimFailure struct {
 	detail     cutovercontract.FailureDetail
 	retryAfter time.Duration
 	terminal   bool
+	// parsed carries the decoded satellite result when one exists, so
+	// failClaim can record its status rows and replay its telemetry
+	// exactly once. sdkOrigin marks the result record as the
+	// satellite's own verdict (origin sdk, satellite state) instead of
+	// a host verdict (origin host, applied retryable/terminal state).
+	parsed      *satelliteResult
+	sdkOrigin   bool
+	diagnostics cutovercontract.StderrDiagnostics
 }
 
 // failureFor builds the explicit detail for one phase failure: the
@@ -238,6 +270,9 @@ func satelliteFailure(parsed satelliteResult) claimFailure {
 	cause := satelliteRouteCause(parsed.State, terminal)
 	failure := failureFor(cause, "result_route", parsed.failureClass(fallback))
 	failure.terminal = terminal
+	parsedCopy := parsed
+	failure.parsed = &parsedCopy
+	failure.sdkOrigin = true
 	if hinted := parsed.retryAfter(); hinted > failure.retryAfter {
 		failure.retryAfter = hinted
 	}
@@ -328,4 +363,22 @@ func failClaim(ctx context.Context, cfg Config, plane cutovercontract.ClaimPlane
 		}
 		cfg.Logger.Error("claim failed", attrs...)
 	}
+	// The one component-extension result record for this claim: an SDK
+	// verdict carries the satellite state; a host verdict carries the
+	// applied retryable/terminal state. Escalation to terminal at the
+	// attempt budget keeps the satellite state (the extension still
+	// asked for a retry; the host spent the budget), matching core.
+	record := claimResultRecord{
+		origin:       telemetrycontract.ExtensionStatusOriginHost,
+		state:        outcome,
+		failureClass: detail.Class,
+		retryAfter:   failure.retryAfter,
+		parsed:       failure.parsed,
+		diagnostics:  failure.diagnostics,
+	}
+	if failure.sdkOrigin && failure.parsed != nil {
+		record.origin = telemetrycontract.ExtensionStatusOriginSDK
+		record.state = failure.parsed.State
+	}
+	recordClaimResult(ctx, cfg, record)
 }

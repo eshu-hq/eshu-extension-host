@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
+	"github.com/eshu-hq/eshu-sdk/collector"
 )
 
 // Host-owned child Request.Config keys and auth-mode opt-in value.
@@ -48,6 +49,7 @@ type claimEnrichment struct {
 	config       map[string]any
 	scopeQueries []childScopeQuery
 	scopeCVEIDs  []string
+	traceContext *collector.TraceContext
 }
 
 // ValidateReservedConfig fails closed if static ExtensionConfig defines a

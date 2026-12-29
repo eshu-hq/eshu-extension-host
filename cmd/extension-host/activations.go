@@ -70,7 +70,7 @@ func buildMultiActivations(
 	tokenProvider worker.TokenProvider,
 	dryRun bool,
 	logger *slog.Logger,
-	stderr io.Writer,
+	telem *hostTelemetry,
 ) ([]preparedActivation, error) {
 	planeURL, err := resolveClaimPlaneURL(getenv)
 	if err != nil {
@@ -83,7 +83,7 @@ func buildMultiActivations(
 	seenInstances := make(map[string]struct{}, len(specs))
 	prepared := make([]preparedActivation, 0, len(specs))
 	for i, spec := range specs {
-		act, err := buildOneActivation(i, spec, planeURL, seenInstances, tokenProvider, dryRun, logger, stderr)
+		act, err := buildOneActivation(i, spec, planeURL, seenInstances, tokenProvider, dryRun, logger, telem)
 		if err != nil {
 			return nil, err
 		}
@@ -143,7 +143,7 @@ func buildOneActivation(
 	tokenProvider worker.TokenProvider,
 	dryRun bool,
 	logger *slog.Logger,
-	stderr io.Writer,
+	telem *hostTelemetry,
 ) (preparedActivation, error) {
 	instanceID := strings.TrimSpace(spec.InstanceID)
 	if instanceID == "" {
@@ -222,6 +222,7 @@ func buildOneActivation(
 		Logger:              logger,
 		TokenProvider:       tokenProvider,
 	}
+	telem.applyTo(&wcfg)
 	if err := worker.ValidateReservedConfig(wcfg); err != nil {
 		return preparedActivation{}, fmt.Errorf("%s[%d]: %w", envActivationsPath, index, err)
 	}
@@ -231,16 +232,17 @@ func buildOneActivation(
 	}
 	var committer Committer = plane
 	if dryRun {
-		committer = newCompareSink(plane, stderr)
+		committer = newCompareSink(plane, logger)
 	}
 	return preparedActivation{
 		wcfg: wcfg,
 		runner: adapter.ProcessRunner{
-			Path:        collectorPath,
-			Args:        append([]string(nil), spec.CollectorArgs...),
-			StdoutLimit: spec.StdoutLimitBytes,
-			StderrLimit: adapter.DefaultStderrLimit,
-			ScrubEnv:    githubapp.ScrubEnvVars(),
+			Path:          collectorPath,
+			Args:          append([]string(nil), spec.CollectorArgs...),
+			StdoutLimit:   spec.StdoutLimitBytes,
+			StderrLimit:   adapter.DefaultStderrLimit,
+			ScrubEnv:      githubapp.ScrubEnvVars(),
+			CollectorKind: scopes,
 		},
 		plane: routePlane(plane, committer),
 	}, nil

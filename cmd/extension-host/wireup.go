@@ -26,7 +26,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/eshu-hq/eshu-extension-host/internal/adapter"
 	"github.com/eshu-hq/eshu-extension-host/internal/claimplane"
@@ -249,10 +248,16 @@ type compareSink struct {
 // The sink satisfies the committer seam so it plugs into the router.
 var _ Committer = (*compareSink)(nil)
 
-func newCompareSink(downstream Committer, stderr io.Writer) *compareSink {
+// newCompareSink builds the shadow committer over the host's
+// canonical logger (rt.Logger from the OTEL bootstrap). A nil logger
+// discards, for tests that assert routing only.
+func newCompareSink(downstream Committer, logger *slog.Logger) *compareSink {
+	if logger == nil {
+		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
+	}
 	return &compareSink{
 		downstream: downstream,
-		logger:     slog.New(slog.NewJSONHandler(stderr, nil)),
+		logger:     logger,
 	}
 }
 
@@ -292,7 +297,7 @@ func buildSingleActivation(
 	tokenProvider worker.TokenProvider,
 	dryRun bool,
 	logger *slog.Logger,
-	stderr io.Writer,
+	telem *hostTelemetry,
 ) (preparedActivation, error) {
 	wcfg, err := worker.ConfigFromEnv(getenv)
 	if err != nil {
@@ -302,6 +307,7 @@ func buildSingleActivation(
 	// without the host logger the next door refusal stays blind.
 	wcfg.Logger = logger
 	wcfg.TokenProvider = tokenProvider
+	telem.applyTo(&wcfg)
 	if err := worker.ValidateReservedConfig(wcfg); err != nil {
 		return preparedActivation{}, err
 	}
@@ -322,15 +328,16 @@ func buildSingleActivation(
 		return preparedActivation{}, err
 	}
 	runner := adapter.ProcessRunner{
-		Path:        collectorPath,
-		Args:        collectorArgs,
-		StdoutLimit: stdoutLimit,
-		StderrLimit: adapter.DefaultStderrLimit,
-		ScrubEnv:    githubapp.ScrubEnvVars(),
+		Path:          collectorPath,
+		Args:          collectorArgs,
+		StdoutLimit:   stdoutLimit,
+		StderrLimit:   adapter.DefaultStderrLimit,
+		ScrubEnv:      githubapp.ScrubEnvVars(),
+		CollectorKind: wcfg.Scopes,
 	}
 	var committer Committer = plane
 	if dryRun {
-		committer = newCompareSink(plane, stderr)
+		committer = newCompareSink(plane, logger)
 	}
 	return preparedActivation{
 		wcfg:   wcfg,
@@ -372,7 +379,7 @@ func resolveStdoutLimit(getenv func(string) string) (int64, error) {
 // closed before the admin listener opens: the binary never half-serves.
 // Cancellation is a clean stop: the admin server drains, every worker loop
 // abandons its hold to plane-side expiry, and the exit is 0.
-func runEnabled(ctx context.Context, cfg serverConfig, logger *slog.Logger, stderr io.Writer) int {
+func runEnabled(ctx context.Context, cfg serverConfig, logger *slog.Logger, stderr io.Writer, telem *hostTelemetry) int {
 	var tokenProvider worker.TokenProvider
 	minter, err := githubapp.FromEnv(os.Getenv)
 	if err != nil {
@@ -385,14 +392,14 @@ func runEnabled(ctx context.Context, cfg serverConfig, logger *slog.Logger, stde
 	}
 	var activations []preparedActivation
 	if strings.TrimSpace(os.Getenv(envActivationsPath)) != "" {
-		activations, err = buildMultiActivations(os.Getenv, tokenProvider, cfg.dryRun, logger, stderr)
+		activations, err = buildMultiActivations(os.Getenv, tokenProvider, cfg.dryRun, logger, telem)
 		if err != nil {
 			logger.Error("multi-activation config invalid, failing closed",
 				"event_name", "runtime.startup.failed", "error", err)
 			return 1
 		}
 	} else {
-		single, singleErr := buildSingleActivation(os.Getenv, tokenProvider, cfg.dryRun, logger, stderr)
+		single, singleErr := buildSingleActivation(os.Getenv, tokenProvider, cfg.dryRun, logger, telem)
 		if singleErr != nil {
 			logger.Error("cutover config invalid, failing closed",
 				"event_name", "runtime.startup.failed", "error", singleErr)
@@ -425,7 +432,7 @@ func runEnabled(ctx context.Context, cfg serverConfig, logger *slog.Logger, stde
 			}
 		}(act)
 	}
-	serveErr := serve(runCtx, ln, version, time.Now(), true)
+	serveErr := serve(runCtx, ln, newMux(version, true, telem.metricsHandler()))
 	runCancel()
 	wg.Wait()
 	close(errCh)

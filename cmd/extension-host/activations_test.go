@@ -226,7 +226,7 @@ func TestBuildMultiActivationsFailClosedValidation(t *testing.T) {
 			_, err := buildMultiActivations(getenvWith(map[string]string{
 				envClaimPlaneURL:   tc.planeURL,
 				envActivationsPath: path,
-			}), nil, false, logger, io.Discard)
+			}), nil, false, logger, nil)
 			if err == nil {
 				t.Fatalf("%s: got nil error, want fail-closed", tc.name)
 			}
@@ -280,7 +280,7 @@ func TestActivationRunnerArgsAndStdoutLimit(t *testing.T) {
 	acts, err := buildMultiActivations(getenvWith(map[string]string{
 		envClaimPlaneURL:   "http://claim-plane:8080",
 		envActivationsPath: path,
-	}), nil, false, logger, io.Discard)
+	}), nil, false, logger, nil)
 	if err != nil {
 		t.Fatalf("buildMultiActivations() error = %v", err)
 	}
@@ -298,7 +298,7 @@ func TestActivationRunnerArgsAndStdoutLimit(t *testing.T) {
 	if _, err := buildMultiActivations(getenvWith(map[string]string{
 		envClaimPlaneURL:   "http://claim-plane:8080",
 		envActivationsPath: writeActivationsFile(t, negRaw),
-	}), nil, false, logger, io.Discard); err == nil || !strings.Contains(err.Error(), "stdout_limit_bytes") {
+	}), nil, false, logger, nil); err == nil || !strings.Contains(err.Error(), "stdout_limit_bytes") {
 		t.Fatalf("negative stdout_limit_bytes error = %v, want stdout_limit_bytes error", err)
 	}
 }

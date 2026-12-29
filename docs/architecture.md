@@ -23,9 +23,14 @@ diagram showing how `eshu-extension-host` sits beside Eshu core,
 - Claim-plane client over HTTP and child collectors over stdio. Together
   with the admin listener, those are the only external interfaces.
 - Go `1.26.12` pinned in `go.mod` (module
-  `github.com/eshu-hq/eshu-extension-host`), with no external module
-  dependencies. Tests and CI enforce a standard-library-only import
-  boundary.
+  `github.com/eshu-hq/eshu-extension-host`). The only external
+  modules are the published SDK telemetry stack
+  (`eshu-sdk/{otel,collector,runtimecontract}`) and its
+  OTEL/Prometheus transitives; tests and CI enforce that import
+  boundary (no Eshu core, DB/graph drivers, parsers, or
+  cross-collector imports). Observability is at parity with core's
+  built-in host — see the
+  [telemetry reference](reference/telemetry.md).
 - Zero durable state.
 
 ## Boundaries

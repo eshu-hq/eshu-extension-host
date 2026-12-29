@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 eshu-hq
 
-// Import boundary for the dark binary (eshu-hq/eshu#8877 Leaf 2,
-// template eshu-hq/eshu#6710): the dark host must not import the in-tree
+// Import boundary for the extension host (eshu-hq/eshu#8877 Leaf 2,
+// template eshu-hq/eshu#6710; observability parity
+// eshu-hq/eshu-extension-host#48): the host must not import the in-tree
 // monorepo or any claim-plane-capable dependency. Postgres, graph,
-// telemetry, cloud, and JWT libraries would each be a claim-flow foothold
-// with no dark-mode consumer, so their presence fails the build. A later
-// leaf that wires the enabled flow extends this list deliberately.
+// cloud, parser, cross-collector, and JWT libraries would each be a
+// claim-flow or data-plane foothold, so their presence fails the
+// build. The only external surface is the published SDK telemetry
+// stack: eshu-sdk/{otel,collector,runtimecontract} plus the OTEL and
+// Prometheus client APIs those modules expose. Every other dotted
+// import still fails closed.
 package main
 
 import (
@@ -20,12 +24,15 @@ import (
 )
 
 var bannedImportPrefixes = []string{
-	"github.com/eshu-hq/eshu/", // in-tree monorepo: cutover uses published contracts, never internal handles
-	"github.com/jackc/",        // Postgres: the dark host opens no database
-	"github.com/neo4j/",        // graph writes stay core-owned
-	"go.opentelemetry.io/",     // no telemetry SDK in the dark binary
-	"github.com/aws/aws-sdk-go-v2",
-	"github.com/golang-jwt/",
+	"github.com/eshu-hq/eshu/",           // in-tree monorepo: cutover uses published contracts, never internal handles
+	"github.com/eshu-hq/eshu-collector-", // cross-collector implementations stay child processes, never imports
+	"github.com/eshu-hq/eshu-parser",     // parsers stay core/satellite-owned
+	"github.com/jackc/",                  // Postgres: the host opens no database
+	"github.com/neo4j/",                  // graph writes stay core-owned
+	"github.com/aws/aws-sdk-go-v2",       // cloud SDKs belong to child collectors
+	"github.com/golang-jwt/",             // the host stdlib-minter needs no JWT library
+	"github.com/lib/pq",                  // database drivers stay out in every spelling
+	"go.mongodb.org/",                    // database drivers stay out in every spelling
 }
 
 func moduleGoFiles(t *testing.T) []string {
@@ -92,21 +99,49 @@ func isStdlibImport(p string) bool {
 	return !strings.Contains(first, ".")
 }
 
-// ownModulePrefix is the one non-stdlib import root the module test
-// allows: this module itself. The worker-loop lane (eshu-hq/eshu#8877
-// Lane C) added it so internal/worker can depend on the
-// cutovercontract seam without tripping the whole-module guard. The
-// trailing slash is load-bearing: it keeps lookalike roots such as
-// github.com/eshu-hq/eshu-extension-hostile/ outside the carve-out.
+// ownModulePrefix is this module itself. The worker-loop lane
+// (eshu-hq/eshu#8877 Lane C) added it so internal/worker can depend on
+// the cutovercontract seam without tripping the whole-module guard.
+// Matching is exact-or-slash (see hasModuleRoot): lookalike roots such
+// as github.com/eshu-hq/eshu-extension-hostile/ stay outside.
 const ownModulePrefix = "github.com/eshu-hq/eshu-extension-host/"
 
-// isAllowedModuleImport reports whether p may appear in this module: the
-// standard library, or this module itself. Everything else — the in-tree
-// monorepo, every claim-plane-capable dependency — still reads as
-// disallowed. The banned-prefix test above stays the first lock; this is
-// the second.
+// allowedExternalRoots are the only external module roots a source
+// file in this module may import (observability parity, #48): the
+// three published SDK modules the telemetry stack is built on, the
+// OTEL API/SDK package tree, and the Prometheus client. Transitive
+// dependencies of those modules (gRPC, protobuf, procfs, and friends)
+// may appear in the build closure — the CI boundary lane allowlists
+// them there — but no source file here imports them directly.
+var allowedExternalRoots = []string{
+	"github.com/eshu-hq/eshu-sdk/collector",
+	"github.com/eshu-hq/eshu-sdk/otel",
+	"github.com/eshu-hq/eshu-sdk/runtimecontract",
+	"go.opentelemetry.io/otel",
+	"github.com/prometheus/client_golang",
+}
+
+// hasModuleRoot reports whether p is root itself or a package under it.
+func hasModuleRoot(p, root string) bool {
+	return p == root || strings.HasPrefix(p, root+"/")
+}
+
+// isAllowedModuleImport reports whether p may appear in this module:
+// the standard library, this module itself, or one of the narrow
+// SDK-telemetry roots above. Everything else — the in-tree monorepo,
+// other eshu-sdk modules (factschema and friends), every
+// claim-plane-capable dependency — still reads as disallowed. The
+// banned-prefix test above stays the first lock; this is the second.
 func isAllowedModuleImport(p string) bool {
-	return isStdlibImport(p) || strings.HasPrefix(p, ownModulePrefix)
+	if isStdlibImport(p) || strings.HasPrefix(p, ownModulePrefix) {
+		return true
+	}
+	for _, root := range allowedExternalRoots {
+		if hasModuleRoot(p, root) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestImportBoundaryListIsNonEmpty(t *testing.T) {
@@ -146,13 +181,21 @@ func TestIsStdlibImportRejectsClaimPlanePaths(t *testing.T) {
 func TestOwnModuleAllowlistIsNarrow(t *testing.T) {
 	// The worker-loop lane (eshu-hq/eshu#8877 Lane C) carves this module
 	// itself out of the stdlib-only module test so internal/worker can
-	// depend on the cutovercontract seam. The carve-out must stay exactly
-	// this module: any other dotted path, including lookalike org paths,
-	// still reads as disallowed.
+	// depend on the cutovercontract seam, and observability parity (#48)
+	// adds exactly the SDK telemetry roots. Any other dotted path,
+	// including lookalike org paths and sibling SDK modules, still
+	// reads as disallowed.
 	for _, p := range []string{
 		"github.com/eshu-hq/eshu-extension-host/internal/worker",
 		"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract",
 		"github.com/eshu-hq/eshu-extension-host/cmd/extension-host",
+		"github.com/eshu-hq/eshu-sdk/collector",
+		"github.com/eshu-hq/eshu-sdk/otel",
+		"github.com/eshu-hq/eshu-sdk/runtimecontract/telemetrycontract",
+		"go.opentelemetry.io/otel",
+		"go.opentelemetry.io/otel/metric",
+		"go.opentelemetry.io/otel/sdk/trace",
+		"github.com/prometheus/client_golang/prometheus",
 	} {
 		if !isAllowedModuleImport(p) {
 			t.Errorf("isAllowedModuleImport(%q) = false, want true", p)
@@ -167,8 +210,16 @@ func TestOwnModuleAllowlistIsNarrow(t *testing.T) {
 		"github.com/eshu-hq/eshu/go/internal/ifa",
 		"github.com/eshu-hq/eshu-extension-hostile/internal/worker",
 		"github.com/eshu-hq/eshu-extension-host-evil",
+		"github.com/eshu-hq/eshu-sdk/factschema",
+		"github.com/eshu-hq/eshu-sdk/workflowv1",
+		"github.com/eshu-hq/eshu-sdk/collectorx",
+		"github.com/eshu-hq/eshu-collector-aws-cloud/internal/live",
+		"github.com/eshu-hq/eshu-parser/parser",
 		"github.com/jackc/pgx/v5",
-		"go.opentelemetry.io/otel",
+		"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
+		"go.opentelemetry.io/proto/otlp",
+		"github.com/prometheus/client_model/go",
+		"google.golang.org/grpc",
 	} {
 		if isAllowedModuleImport(p) {
 			t.Errorf("isAllowedModuleImport(%q) = true, want false", p)
@@ -177,9 +228,10 @@ func TestOwnModuleAllowlistIsNarrow(t *testing.T) {
 }
 
 func TestModuleImportsAreAllowlisted(t *testing.T) {
-	// Whole-module invariant behind the no-external-dependencies contract:
-	// every import is stdlib or own-module, so no claim-plane-capable
-	// dependency can enter under an unlisted path.
+	// Whole-module invariant behind the boundary contract: every import
+	// is stdlib, own-module, or one of the narrow SDK-telemetry roots,
+	// so no claim-plane-capable dependency can enter under an unlisted
+	// path.
 	// The worker-loop lane (eshu-hq/eshu#8877 Lane C) opened the
 	// own-module carve-out (see isAllowedModuleImport and
 	// TestOwnModuleAllowlistIsNarrow); the ban list above is unchanged.

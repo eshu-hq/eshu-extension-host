@@ -14,6 +14,7 @@ failing claims, or cutting a release.
 |---|---|
 | [Configuration and quick start](configuration.md) | Run health-only, enable claiming, flags, environment variables, and the cutover gate |
 | [Operate](operate.md) | Container image, collector wiring, health/metrics/logs, troubleshooting, release, and local checks |
+| [Telemetry reference](reference/telemetry.md) | Exposed metrics, spans, log fields, satellite telemetry replay, and stderr relay behavior |
 | [Claim contract](contracts.md) | One claim start to finish, retry/terminal rules, and the `v1alpha1` / `v1alpha3` protocol boundary |
 | [Architecture and boundaries](architecture.md) | Place in Eshu, idle-by-default and stateless boundaries, and Mermaid diagrams with text versions |
 | [Contributing](../CONTRIBUTING.md) | Local gates, coverage floor, and CI lanes |

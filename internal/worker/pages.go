@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
+	"github.com/eshu-hq/eshu-sdk/collector"
 )
 
 // pageContinuation carries the resume cursor on collector-sdk/v1alpha2
@@ -34,79 +35,89 @@ type resultPage struct {
 	Total     int
 }
 
-// collectPages reassembles one claim's pages by re-invoking the runner
-// with the resume cursor until a final page closes the stream. It
-// returns the assembled result (all pages' facts and statuses,
-// framing from the final page). first is the already-fetched first
-// call: a result with no page envelope is a single-shot answer and
-// returns unchanged, so single-shot children keep working under a
-// paged protocol. Every framing violation is terminal: the same
-// satellite reproduces it on every retry, so requeueing only burns the
-// hold. Cancellation abandons the loop and reports ctx.Err so the
-// caller skips its outcome calls.
-func collectPages(ctx context.Context, cfg Config, runner cutoverRunner, contract, first []byte) ([]byte, error) {
-	firstEnvelope, err := pageEnvelopeOf(first)
+// collectPagesDetailed reassembles one claim's pages by re-invoking
+// the runner with the resume cursor until a final page closes the
+// stream. It returns the assembled result (all pages' facts and
+// statuses, telemetry deltas summed across pages, framing from the
+// final page) plus the merged stderr diagnostics. first is the
+// already-fetched first call outcome: a result with no page envelope
+// is a single-shot answer and returns unchanged, so single-shot
+// children keep working under a paged protocol. Every framing
+// violation is terminal: the same satellite reproduces it on every
+// retry, so requeueing only burns the hold. Cancellation abandons
+// the loop and reports ctx.Err so the caller skips its outcome calls.
+func collectPagesDetailed(ctx context.Context, cfg Config, runner cutoverRunner, contract []byte, first cutovercontract.RunOutcome) ([]byte, cutovercontract.StderrDiagnostics, error) {
+	diag := first.Diagnostics
+	firstEnvelope, err := pageEnvelopeOf(first.Result)
 	if err != nil {
-		return nil, err
+		return nil, diag, err
 	}
 	if firstEnvelope == nil {
-		return first, nil
+		return first.Result, diag, nil
 	}
 	bound := cfg.effectiveMaxPages()
 	var frames []json.RawMessage
 	var statuses []json.RawMessage
-	pendingResult := first
+	var telemetryAgg *collector.Telemetry
+	pendingResult := first.Result
+	pendingDiag := first.Diagnostics
 	pendingContract := contract
 	envelope := firstEnvelope
 	declaredTotal := -1
 	for index := 0; ; index++ {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, diag, ctx.Err()
 		}
 		if index >= bound {
-			return nil, fmt.Errorf("worker: paged result exceeded %d pages for one claim", bound)
+			return nil, diag, fmt.Errorf("worker: paged result exceeded %d pages for one claim", bound)
 		}
 		if index > 0 {
 			continued, err := withContinuation(pendingContract, envelope.Cursor)
 			if err != nil {
-				return nil, err
+				return nil, diag, err
 			}
 			pendingContract = continued
-			called, err := runner.RunCollector(ctx, continued)
+			outcome, err := runDetailed(ctx, runner, continued)
 			if err != nil {
-				return nil, &collectorRunError{err: err}
+				return nil, mergeDiagnostics(diag, outcome.Diagnostics, false), &collectorRunError{err: err}
 			}
-			pendingResult = called
+			pendingResult = outcome.Result
+			pendingDiag = outcome.Diagnostics
 			envelope, err = pageEnvelopeOf(pendingResult)
 			if err != nil {
-				return nil, err
+				return nil, diag, err
 			}
 		}
 		parsed, err := parsePagedResult(pendingResult)
 		if err != nil {
-			return nil, err
+			return nil, diag, err
 		}
 		if envelope == nil {
 			if isVerdictPage(parsed.state, parsed.facts) {
-				return pendingResult, nil
+				return pendingResult, mergeDiagnostics(diag, pendingDiag, true), nil
 			}
-			return nil, errors.New("worker: paged result dropped its page envelope mid-stream")
+			return nil, diag, errors.New("worker: paged result dropped its page envelope mid-stream")
 		}
 		if err := checkPageFraming(parsed, *envelope, index, cfg.protocolVersion()); err != nil {
-			return nil, err
+			return nil, diag, err
 		}
 		if index > 0 && isVerdictPage(parsed.state, parsed.facts) {
-			return pendingResult, nil
+			return pendingResult, mergeDiagnostics(diag, pendingDiag, true), nil
 		}
 		if declaredTotal < 0 {
 			declaredTotal = envelope.Total
 		} else if envelope.Total != declaredTotal {
-			return nil, errors.New("worker: paged result total_facts changed mid-stream")
+			return nil, diag, errors.New("worker: paged result total_facts changed mid-stream")
 		}
+		if index > 0 {
+			diag = mergeDiagnostics(diag, pendingDiag, false)
+		}
+		telemetryAgg = aggregateTelemetry(telemetryAgg, parsed.telemetry)
 		frames = append(frames, parsed.facts...)
 		statuses = append(statuses, parsed.statuses...)
 		if !envelope.More {
-			return assemblePagedResult(pendingResult, frames, statuses, envelope.Total)
+			assembled, err := assemblePagedResult(pendingResult, frames, statuses, envelope.Total, telemetryAgg)
+			return assembled, diag, err
 		}
 	}
 }
@@ -150,6 +161,7 @@ type pagedResult struct {
 	statuses  []json.RawMessage
 	protocol  string
 	hasCursor bool
+	telemetry *collector.Telemetry
 }
 
 // parsePagedResult decodes the routing subset of one collector answer.
@@ -184,6 +196,14 @@ func parsePagedResult(raw []byte) (pagedResult, error) {
 	}
 	if cursor, ok := envelope["cursor"]; ok && strings.TrimSpace(string(cursor)) != "null" {
 		parsed.hasCursor = true
+	}
+	if telemetry, ok := envelope["telemetry"]; ok && strings.TrimSpace(string(telemetry)) != "null" {
+		// Best-effort: a malformed delta simply does not aggregate or
+		// replay. It must never become a framing (terminal) failure.
+		var delta collector.Telemetry
+		if err := json.Unmarshal(telemetry, &delta); err == nil {
+			parsed.telemetry = &delta
+		}
 	}
 	return parsed, nil
 }
@@ -240,7 +260,7 @@ func isVerdictPage(state string, facts []json.RawMessage) bool {
 // page framing with every page's facts and statuses concatenated. A
 // declared total must match the reassembled count, or the assembly
 // fails closed instead of committing a short generation as whole.
-func assemblePagedResult(final []byte, facts, statuses []json.RawMessage, declaredTotal int) ([]byte, error) {
+func assemblePagedResult(final []byte, facts, statuses []json.RawMessage, declaredTotal int, telemetryAgg *collector.Telemetry) ([]byte, error) {
 	if len(facts) != declaredTotal {
 		return nil, fmt.Errorf("worker: paged result reassembled %d facts, want declared total %d",
 			len(facts), declaredTotal)
@@ -266,6 +286,11 @@ func assemblePagedResult(final []byte, facts, statuses []json.RawMessage, declar
 	envelope["facts"] = factsRaw
 	envelope["statuses"] = statusesRaw
 	delete(envelope, "page")
+	if agg := telemetryJSON(telemetryAgg); agg != nil {
+		envelope["telemetry"] = agg
+	} else {
+		delete(envelope, "telemetry")
+	}
 	assembled, err := json.Marshal(envelope)
 	if err != nil {
 		return nil, fmt.Errorf("worker: paged result does not reassemble: %w", err)

@@ -15,16 +15,17 @@ import (
 
 // This file freezes the CI workflow, lint-pin, and coverage-floor contract
 // after the inline lane bodies moved to the pinned eshu-hq/.github reusable
-// workflow (eshu-hq/eshu-extension-host#40). The module stays stdlib-only, so
-// workflow and config checks use plain text/regex parsing.
+// workflow (eshu-hq/eshu-extension-host#40). Workflow and config checks use
+// plain text/regex parsing, with no YAML dependency.
 
 const (
 	ciWorkflowPath = ".github/workflows/ci.yml"
 
-	// wantReusableUses is the pinned go-collector-ci v3 merge commit, never
-	// a mutable tag. Tests that reason about reusable behavior derive from
-	// this pin, so moving it requires re-verifying the upstream body.
-	wantReusableUses = "eshu-hq/.github/.github/workflows/go-collector-ci.yml@fecda785da16a7f265ee1cde2752434ca263118e"
+	// wantReusableUses is the pinned go-collector-ci v3 commit carrying the
+	// default-on docs-check lane (#48), never a mutable tag. Tests that
+	// reason about reusable behavior derive from this pin, so moving it
+	// requires re-verifying the upstream body.
+	wantReusableUses = "eshu-hq/.github/.github/workflows/go-collector-ci.yml@84ec542767d3c917279e78f09f7a8b15092ce055"
 
 	wantGolangciLintVersion = "v2.13.0"
 )
@@ -253,7 +254,12 @@ func TestCIWorkflowLaneGatesAndTools(t *testing.T) {
 		"http://127.0.0.1:18082/claims",
 		"--claims-enabled=true",
 		"boundary-command: |",
-		`[ "$(go list -m all)" = "github.com/eshu-hq/eshu-extension-host" ]`,
+		`grep -qx 'github.com/eshu-hq/eshu-sdk/otel v0.1.0'`,
+		`grep -qx 'github.com/eshu-hq/eshu-sdk/collector v0.5.0'`,
+		`grep -qx 'github.com/eshu-hq/eshu-sdk/runtimecontract v0.5.0'`,
+		"go list -deps",
+		"FAIL: banned package in build closure",
+		"FAIL: unallowlisted build deps:",
 		"git diff --check",
 		"TestImportBoundary",
 	} {
