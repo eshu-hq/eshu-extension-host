@@ -111,7 +111,9 @@ If `/healthz` reports `"mode":"enabled"` and work is still not moving:
 Look for `runtime.claim.failed` events in stderr logs:
 
 - **Invalid or oversize stdout:** A child that emits more than one JSON
-  value or more than 4 MiB on stdout fails its claim.
+  value or more than the configured stdout cap (default 4 MiB; raise via
+  `ESHU_EXTENSIONHOST_STDOUT_LIMIT_BYTES` or `stdout_limit_bytes`) fails
+  its claim.
 - **Protocol mismatch (every commit refused):** Confirm the collector
   speaks the configured protocol. With the default `v1alpha1`, a paged
   `collector-sdk/v1alpha3` collector such as `eshu-scanner-worker` is
