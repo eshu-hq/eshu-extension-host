@@ -14,8 +14,9 @@ collector process.
 
 `GET /metrics` serves the runtime's private Prometheus registry:
 the three host gauges, the six core-parity component-extension
-instruments, Go/process runtime collectors, `target_info`, and any
-replayed satellite series (see below). Every OTEL-derived series
+instruments plus the replay-drops counter, Go/process runtime
+collectors, `target_info`, and any replayed satellite series
+(see below). Every OTEL-derived series
 also carries `service_name="extension-host"`,
 `service_namespace="eshu"`, and `otel_scope_*` labels.
 
@@ -36,7 +37,8 @@ also carries `service_name="extension-host"`,
 | `eshu_dp_component_extension_reported_facts_total` | counter | `collector_kind`, `state` | Sum of status `fact_count` values the extension reported |
 | `eshu_dp_component_extension_reported_warnings_total` | counter | `collector_kind`, `state` | Sum of status `warning_count` values |
 | `eshu_dp_component_extension_source_latency_seconds` | histogram | `collector_kind`, `state` | Status `source_latency_ms` in seconds; buckets `0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300` |
-| `eshu_dp_component_extension_retry_after_seconds` | gauge | `collector_kind` | Retry delay requested on the latest result for the kind, after the 1-hour cap; `0` when the latest result was not retryable. This is the request, not the applied delay (the host applies exponential backoff or the larger request, and none once the attempt budget is spent) |
+| `eshu_dp_component_extension_retry_after_seconds` | gauge | `collector_kind` | Retry delay requested on the latest result for the kind, after the 1-hour cap; `0` when the latest result was not retryable (including `terminal`, even if a status carried `retry_after_seconds > 0`). This is the request, not the applied delay (the host applies exponential backoff or the larger request, and none once the attempt budget is spent) |
+| `eshu_dp_component_extension_telemetry_replay_drops_total` | counter | `reason` | Satellite telemetry replay series dropped by the host, by closed reason: `invalid_delta`, `reserved_name`, `invalid_label`, `invalid_value`, `kind_conflict`, `bounds_mismatch`, `instrument_cap`, `series_cap`, `observation_budget` |
 
 Label vocabularies are closed and bounded (the
 `runtimecontract/telemetrycontract` contract; identical folding to
@@ -73,20 +75,43 @@ with the SDK validator, then replays it cumulatively onto its meter:
 - Deltas are summed across continuation pages before replay — except
   a verdict page (retryable/terminal with no facts), which reports
   only its own delta, mirroring the stderr-figure rule.
-- Host-owned namespaces (`eshu_dp_component_extension_*`,
-  `extension_host_*`, Go/process/Prometheus runtime families) may not
-  be replayed: a satellite series there could collide with a host
-  instrument on the shared registry or forge parity values, so it is
-  dropped whole. A later delta whose histogram bounds differ from
-  the first-registered bounds for its name is likewise dropped
-  rather than mis-bucketed.
+- Host-owned namespaces (`eshu_dp_component_extension_*` —
+  including the replay-drops counter itself — `extension_host_*`,
+  Go/process/Prometheus runtime families) may not be replayed: a
+  satellite series there could collide with a host instrument on the
+  shared registry or forge parity values, so it is dropped whole.
+  The check runs on the dot-normalized name, so
+  `eshu.dp.component.extension.*` and `extension.host.*` spellings
+  cannot bypass it. A normalized name replayed as one kind (counter
+  vs histogram, regardless of unit) drops later deltas of the other
+  kind, and a later delta whose histogram bounds differ from the
+  first-registered bounds is likewise dropped rather than
+  mis-bucketed.
+- Replay labels are filtered by class, beyond the SDK validator:
+  identifier, PII, secret, and OTEL/exporter-reserved label keys
+  (for example `scope_id`, `tenant_id`, `trace_id`, `service_name`,
+  `le`, `otel_scope_*`, anything ending in `_id`, and anything the
+  SDK's sensitive-key predicate rejects) drop the series, as do
+  label values shaped like URLs, emails, IPs, hostnames, ARNs,
+  paths, UUIDs, digests, or values carrying whitespace/control
+  characters. Histograms with a negative sum, a negative bound, or a
+  negative/NaN/+Inf bucket representative (including a
+  `MaxFloat64` overflow bucket) are dropped whole.
 - Closed cardinality is enforced twice: the SDK validator (≤256
   series, ≤12 labels per series, bounded names/keys/values,
-  sensitive-key rejection) and a per-process cap of 1024 distinct
-  replay series plus a cumulative 1,000,000 histogram-observation
-  budget per replayed delta. Excess series are dropped whole, never
-  folded into invented labels. A malformed or invalid delta never
-  fails the claim; it simply does not replay.
+  sensitive-key rejection) and per-process caps of 1024 distinct
+  replay series and 1024 replay instruments plus a cumulative
+  1,000,000 histogram-observation budget per replayed delta. A
+  series slot is consumed only after every check and instrument
+  registration succeeds, so rejected series never burn budget.
+  Excess series are dropped whole, never folded into invented
+  labels, and every drop increments
+  `eshu_dp_component_extension_telemetry_replay_drops_total{reason}`
+  on `/metrics`. A malformed or invalid delta never fails the claim;
+  it simply does not replay. Each paged result page's delta is
+  validated independently before aggregation, and aggregation drops
+  an increment that would overflow a `uint64` bucket/count (or a
+  finite float sum) instead of wrapping.
 
 Replayed metric names keep the satellite's OTEL names; the
 Prometheus exporter renders `.` as `_` per OTEL convention.
@@ -104,13 +129,12 @@ Propagation is W3C Trace Context + Baggage end to end:
   header.
 - Child collectors always receive `TRACEPARENT`/`TRACESTATE`
   environment variables minted from the claim span (inherited stale
-  values are dropped first).
-- Children additionally receive a `trace_context` JSON field in the
-  request body **only on `collector-sdk/v1alpha3` and
-  `collector-sdk/v1alpha4`**. The SDK rejects that field on
-  `v1alpha1`/`v1alpha2`, whose strict decoders would fail the claim,
-  so those requests stay byte-identical and propagate via the
-  environment alone.
+  values are dropped first). That is the only trace propagation to
+  children, on every protocol version (`v1alpha1`–`v1alpha4`): the
+  host never emits a wire `trace_context` JSON field, because
+  pre-v0.5.0 satellites compiled against `eshu-sdk/collector@v0.4.1`
+  strict-decode requests with `DisallowUnknownFields()` and would
+  reject the field and fail the claim.
 - Allowlisted `OTEL_EXPORTER_OTLP_*` environment (endpoint, protocol,
   insecure, timeout family) passes to children so their own exporter
   reaches the same endpoint. Sensitive `*_HEADERS` variables are
@@ -194,8 +218,12 @@ claims.
 
 | Variable | Effect |
 |---|---|
-| `OTEL_EXPORTER_OTLP_ENDPOINT` (or per-signal endpoints) | Enables OTLP trace/metric export; unset means scrape-only |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Enables OTLP trace/metric export; unset means scrape-only. This is the only endpoint variable `eshu-sdk/otel@v0.1.0` reads — there are no per-signal endpoint variables |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` or `http/protobuf` |
 | `OTEL_EXPORTER_OTLP_INSECURE` | Plaintext OTLP for bare `host:port` endpoints |
-| `OTEL_SERVICE_NAME` / resource env | Resource attributes per OTEL convention (the host defaults service name/namespace to `extension-host`/`eshu`) |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Headers for the underlying OTLP exporters. The host does not read it to choose an endpoint, and it is withheld from children unless explicitly configured (see above) |
 | `TRACEPARENT` / `TRACESTATE` (host env) | Not inherited by children; every claim span mints fresh values per claim |
+
+The service name and namespace are fixed by `BootstrapService`
+(`extension-host` / `eshu`); `OTEL_SERVICE_NAME` and other resource
+environment variables are not read by `eshu-sdk/otel@v0.1.0`.

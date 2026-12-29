@@ -47,16 +47,23 @@ type ResultObservation struct {
 	RetryAfter    time.Duration
 }
 
-// Recorder owns the six component-extension instruments and the
-// replay instrument caches. It is safe for concurrent use. A nil
-// Recorder, or one built from a nil meter, records nothing.
+// MetricReplayDrops is the OTEL counter name for satellite telemetry
+// replay drops, labeled by closed reason. The Prometheus exporter
+// renders it as eshu_dp_component_extension_telemetry_replay_drops_total.
+const MetricReplayDrops = "eshu_dp_component_extension_telemetry_replay_drops_total"
+
+// Recorder owns the six component-extension instruments, the replay
+// drop counter, and the replay instrument caches. It is safe for
+// concurrent use. A nil Recorder, or one built from a nil meter,
+// records nothing.
 type Recorder struct {
-	results    metric.Int64Counter
-	statuses   metric.Int64Counter
-	facts      metric.Int64Counter
-	warnings   metric.Int64Counter
-	latency    metric.Float64Histogram
-	retryAfter metric.Float64Gauge
+	results     metric.Int64Counter
+	statuses    metric.Int64Counter
+	facts       metric.Int64Counter
+	warnings    metric.Int64Counter
+	latency     metric.Float64Histogram
+	retryAfter  metric.Float64Gauge
+	replayDrops metric.Int64Counter
 
 	mu               sync.Mutex
 	failureClasses   map[string]struct{}
@@ -64,6 +71,7 @@ type Recorder struct {
 	replayHists      map[string]metric.Float64Histogram
 	replayHistBounds map[string][]float64
 	replaySeries     map[string]struct{}
+	replayKinds      map[string]string
 	replayDropped    int64
 	meter            metric.Meter
 }
@@ -75,11 +83,13 @@ func NewRecorder(meter metric.Meter) (*Recorder, error) {
 		return &Recorder{}, nil
 	}
 	r := &Recorder{
-		meter:          meter,
-		failureClasses: make(map[string]struct{}),
-		replayCounters: make(map[string]metric.Float64Counter),
-		replayHists:    make(map[string]metric.Float64Histogram),
-		replaySeries:   make(map[string]struct{}),
+		meter:            meter,
+		failureClasses:   make(map[string]struct{}),
+		replayCounters:   make(map[string]metric.Float64Counter),
+		replayHists:      make(map[string]metric.Float64Histogram),
+		replayHistBounds: make(map[string][]float64),
+		replaySeries:     make(map[string]struct{}),
+		replayKinds:      make(map[string]string),
 	}
 	var err error
 	if r.results, err = meter.Int64Counter(
@@ -120,6 +130,12 @@ func NewRecorder(meter metric.Meter) (*Recorder, error) {
 		metric.WithUnit("s"),
 	); err != nil {
 		return nil, fmt.Errorf("register component extension retry-after gauge: %w", err)
+	}
+	if r.replayDrops, err = meter.Int64Counter(
+		MetricReplayDrops,
+		metric.WithDescription("Satellite telemetry replay series dropped by the host, by closed reason"),
+	); err != nil {
+		return nil, fmt.Errorf("register telemetry replay drops counter: %w", err)
 	}
 	return r, nil
 }
@@ -168,13 +184,17 @@ func (r *Recorder) RecordResult(ctx context.Context, obs ResultObservation) {
 		return
 	}
 	kind := FoldCollectorKind(obs.CollectorKind)
+	state := FoldState(obs.State)
 	r.results.Add(ctx, 1, metric.WithAttributeSet(attribute.NewSet(
 		attribute.String(telemetrycontract.MetricDimensionCollectorKind, kind),
-		attribute.String(telemetrycontract.MetricDimensionState, FoldState(obs.State)),
+		attribute.String(telemetrycontract.MetricDimensionState, state),
 		attribute.String(telemetrycontract.MetricDimensionFailureClass, r.FoldFailureClass(obs.FailureClass)),
 	)))
 	retry := obs.RetryAfter
-	if retry < 0 {
+	// Only a retryable latest result may carry a requested delay: a
+	// terminal (or other non-retryable) result records 0 even when a
+	// status row carried retry_after_seconds > 0.
+	if retry < 0 || state != telemetrycontract.ExtensionResultStateRetryable {
 		retry = 0
 	}
 	r.retryAfter.Record(ctx, retry.Seconds(), metric.WithAttributeSet(attribute.NewSet(

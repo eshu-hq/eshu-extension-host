@@ -21,9 +21,9 @@ const otlpEnvPrefix = "OTEL_EXPORTER_OTLP_"
 //     always withheld;
 //   - inherited TRACEPARENT/TRACESTATE are dropped and replaced with
 //     the active span's W3C context from ctx when one is valid, so
-//     every protocol version (including v1alpha1/v1alpha2 children
-//     whose strict decoders reject a trace_context JSON field) can
-//     join the host trace through the environment;
+//     every protocol version (v1alpha1–v1alpha4, whose pre-v0.5.0
+//     strict decoders reject a trace_context JSON field) can join
+//     the host trace through the environment alone;
 //   - sensitive OTLP header variables (any OTEL_EXPORTER_OTLP_* name
 //     containing HEADERS) are withheld unless AllowOTLPHeaders is
 //     explicitly configured, because they commonly carry bearer

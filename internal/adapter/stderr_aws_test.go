@@ -6,6 +6,8 @@ package adapter
 import (
 	"strings"
 	"testing"
+
+	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
 )
 
 func TestAWSScannerAggregatesServiceAndPostureReads(t *testing.T) {
@@ -155,17 +157,17 @@ func TestMergeAWSReadTimings(t *testing.T) {
 		Posture:   &AWSPostureReadFigures{DurationMS: 100, CoveragePages: 1, FindingPages: 2, Rows: 3},
 		Truncated: true,
 	}
-	merged := mergeAWSReadTimings(dst, src)
+	merged := cutovercontract.MergeAWSReadTimings(dst, src)
 	if len(merged.Services) != 2 || merged.Services[0].DurationMS != 15 {
 		t.Errorf("merged services = %+v, want ec2/15 + s3/7", merged.Services)
 	}
 	if merged.Posture == nil || merged.Posture.DurationMS != 100 || !merged.Truncated || merged.DroppedRecords != 1 {
 		t.Errorf("merged = %+v, want posture copied, truncated, dropped=1", merged)
 	}
-	if got := mergeAWSReadTimings(nil, src); got == nil || got.Posture == nil {
+	if got := cutovercontract.MergeAWSReadTimings(nil, src); got == nil || got.Posture == nil {
 		t.Errorf("merge into nil = %+v, want clone of src", got)
 	}
-	if got := mergeAWSReadTimings(dst, nil); got != dst {
+	if got := cutovercontract.MergeAWSReadTimings(dst, nil); got != dst {
 		t.Errorf("merge nil src changed dst")
 	}
 }

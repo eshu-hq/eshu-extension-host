@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"math"
-	"sort"
 
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
 	"github.com/eshu-hq/eshu-sdk/collector"
@@ -21,57 +20,56 @@ func collectPages(ctx context.Context, cfg Config, runner cutoverRunner, contrac
 	return assembled, err
 }
 
-// saturatingAdd adds int64 values with saturation at math.MaxInt64.
-func saturatingAdd(a, b int64) int64 {
-	if b > 0 && a > math.MaxInt64-b {
-		return math.MaxInt64
-	}
-	return a + b
-}
-
-// sortStrings sorts names ascending for deterministic merged output.
-func sortStrings(names []string) { sort.Strings(names) }
-
 // aggregateTelemetry sums one page's telemetry delta into the running
 // aggregate: counters add by (name, unit, labels); histograms add by
-// (name, unit, labels, bounds) element-wise. A histogram whose bounds
-// differ from the first page's series is kept as its own entry only
-// when its (name, labels) identity is still unused, so the aggregate
-// always satisfies the SDK duplicate-series rule; a conflicting later
-// series is dropped rather than corrupting the aggregate. Nil input
-// returns the aggregate unchanged.
+// (name, unit, labels, bounds) element-wise. Each page's delta is
+// validated independently first: an invalid page is dropped whole so
+// it can never poison valid pages. Additions are overflow-checked
+// before any mutation: a counter whose sum would become non-finite, or
+// a histogram whose bucket/count addition would overflow uint64 or
+// whose sum would become non-finite, is dropped whole for that page.
+// A histogram whose bounds differ from the first page's series is
+// dropped when its (name, labels) identity is already used, so the
+// aggregate always satisfies the SDK duplicate-series rule. The
+// aggregate is capped at the SDK series limit so it stays valid for
+// replay. Nil input returns the aggregate unchanged.
 func aggregateTelemetry(agg, next *collector.Telemetry) *collector.Telemetry {
-	if next == nil {
+	if next == nil || next.Validate() != nil {
 		return agg
 	}
 	if agg == nil {
-		clone := *next
-		clone.Counters = append([]collector.CounterDelta(nil), next.Counters...)
-		clone.Histograms = append([]collector.HistogramDelta(nil), next.Histograms...)
-		return &clone
+		return cloneTelemetry(next)
 	}
 	for _, c := range next.Counters {
 		merged := false
 		for i := range agg.Counters {
-			if sameSeries(agg.Counters[i].Name, agg.Counters[i].Unit, agg.Counters[i].Labels, c.Name, c.Unit, c.Labels) {
-				agg.Counters[i].Value += c.Value
-				merged = true
+			if !sameSeries(agg.Counters[i].Name, agg.Counters[i].Unit, agg.Counters[i].Labels, c.Name, c.Unit, c.Labels) {
+				continue
+			}
+			sum := agg.Counters[i].Value + c.Value
+			if math.IsNaN(sum) || math.IsInf(sum, 0) {
+				merged = true // Drop this page's increment, keep aggregate valid.
 				break
 			}
+			agg.Counters[i].Value = sum
+			merged = true
+			break
 		}
-		if !merged {
-			agg.Counters = append(agg.Counters, c)
+		if !merged && len(agg.Counters)+len(agg.Histograms) < collector.MaxTelemetrySeries {
+			agg.Counters = append(agg.Counters, cloneCounter(c))
 		}
 	}
 	for _, h := range next.Histograms {
-		merged := false
-		conflict := false
+		handled := false
 		for i := range agg.Histograms {
 			if !sameSeries(agg.Histograms[i].Name, agg.Histograms[i].Unit, agg.Histograms[i].Labels, h.Name, h.Unit, h.Labels) {
 				continue
 			}
+			handled = true
 			if !sameBounds(agg.Histograms[i].Bounds, h.Bounds) || len(agg.Histograms[i].BucketCounts) != len(h.BucketCounts) {
-				conflict = true
+				break
+			}
+			if !histogramAddFits(agg.Histograms[i], h) {
 				break
 			}
 			for b := range agg.Histograms[i].BucketCounts {
@@ -79,14 +77,69 @@ func aggregateTelemetry(agg, next *collector.Telemetry) *collector.Telemetry {
 			}
 			agg.Histograms[i].Count += h.Count
 			agg.Histograms[i].Sum += h.Sum
-			merged = true
 			break
 		}
-		if !merged && !conflict {
-			agg.Histograms = append(agg.Histograms, h)
+		if !handled && len(agg.Counters)+len(agg.Histograms) < collector.MaxTelemetrySeries {
+			agg.Histograms = append(agg.Histograms, cloneHistogram(h))
 		}
 	}
 	return agg
+}
+
+// histogramAddFits reports whether adding addend into dst stays within
+// uint64 bucket/count bounds and a finite float64 sum.
+func histogramAddFits(dst, addend collector.HistogramDelta) bool {
+	if addend.Count > math.MaxUint64-dst.Count {
+		return false
+	}
+	for b := range dst.BucketCounts {
+		if addend.BucketCounts[b] > math.MaxUint64-dst.BucketCounts[b] {
+			return false
+		}
+	}
+	sum := dst.Sum + addend.Sum
+	return !math.IsNaN(sum) && !math.IsInf(sum, 0)
+}
+
+// cloneTelemetry deep-copies a validated delta so aggregation never
+// mutates the caller's slices or maps.
+func cloneTelemetry(src *collector.Telemetry) *collector.Telemetry {
+	if src == nil {
+		return nil
+	}
+	out := &collector.Telemetry{}
+	for _, c := range src.Counters {
+		out.Counters = append(out.Counters, cloneCounter(c))
+	}
+	for _, h := range src.Histograms {
+		out.Histograms = append(out.Histograms, cloneHistogram(h))
+	}
+	return out
+}
+
+func cloneCounter(c collector.CounterDelta) collector.CounterDelta {
+	out := c
+	out.Labels = cloneLabels(c.Labels)
+	return out
+}
+
+func cloneHistogram(h collector.HistogramDelta) collector.HistogramDelta {
+	out := h
+	out.Labels = cloneLabels(h.Labels)
+	out.Bounds = append([]float64(nil), h.Bounds...)
+	out.BucketCounts = append([]uint64(nil), h.BucketCounts...)
+	return out
+}
+
+func cloneLabels(labels map[string]string) map[string]string {
+	if len(labels) == 0 {
+		return labels
+	}
+	out := make(map[string]string, len(labels))
+	for k, v := range labels {
+		out[k] = v
+	}
+	return out
 }
 
 // sameSeries reports whether two deltas name the same series.
@@ -115,10 +168,14 @@ func sameBounds(a, b []float64) bool {
 	return true
 }
 
-// telemetryJSON renders an aggregate for embedding in the assembled
-// result envelope, or nil when no page carried telemetry.
+// telemetryJSON renders a valid aggregate for embedding in the assembled
+// result envelope, or nil when no page carried telemetry or the
+// aggregate no longer validates.
 func telemetryJSON(agg *collector.Telemetry) json.RawMessage {
 	if agg == nil || (len(agg.Counters) == 0 && len(agg.Histograms) == 0) {
+		return nil
+	}
+	if err := agg.Validate(); err != nil {
 		return nil
 	}
 	raw, err := json.Marshal(agg)

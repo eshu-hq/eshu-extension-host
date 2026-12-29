@@ -198,10 +198,12 @@ func parsePagedResult(raw []byte) (pagedResult, error) {
 		parsed.hasCursor = true
 	}
 	if telemetry, ok := envelope["telemetry"]; ok && strings.TrimSpace(string(telemetry)) != "null" {
-		// Best-effort: a malformed delta simply does not aggregate or
-		// replay. It must never become a framing (terminal) failure.
+		// Best-effort per page: a malformed or SDK-invalid delta on
+		// this page simply does not aggregate or replay, so it can
+		// never poison valid pages' deltas or become a framing
+		// (terminal) failure. Each page validates independently.
 		var delta collector.Telemetry
-		if err := json.Unmarshal(telemetry, &delta); err == nil {
+		if err := json.Unmarshal(telemetry, &delta); err == nil && delta.Validate() == nil {
 			parsed.telemetry = &delta
 		}
 	}

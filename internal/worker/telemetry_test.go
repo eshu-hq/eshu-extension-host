@@ -300,17 +300,53 @@ func TestStartClaimSpanNilTracerKeepsParentSpan(t *testing.T) {
 	}
 }
 
+// preV050Request mirrors the eshu-sdk/collector@v0.4.1 Request shape
+// compiled into pre-v0.5.0 satellites: no trace_context field.
+type preV050Request struct {
+	ProtocolVersion string          `json:"protocol_version"`
+	Claim           preV050Claim    `json:"claim"`
+	Contract        preV050Contract `json:"contract"`
+	Config          map[string]any  `json:"config,omitempty"`
+	Continuation    *struct {
+		Cursor string `json:"cursor,omitempty"`
+	} `json:"continuation,omitempty"`
+}
+
+type preV050Claim struct {
+	ComponentID   string `json:"component_id"`
+	InstanceID    string `json:"instance_id"`
+	CollectorKind string `json:"collector_kind"`
+	SourceSystem  string `json:"source_system"`
+	Scope         struct {
+		ID   string `json:"id"`
+		Kind string `json:"kind"`
+	} `json:"scope"`
+	SourceRunID  string            `json:"source_run_id"`
+	GenerationID string            `json:"generation_id"`
+	WorkItemID   string            `json:"work_item_id"`
+	FencingToken string            `json:"fencing_token"`
+	Attempt      int               `json:"attempt"`
+	Deadline     time.Time         `json:"deadline"`
+	ConfigHandle string            `json:"config_handle"`
+	ScopeQueries []childScopeQuery `json:"scope_queries,omitempty"`
+	ScopeCVEIDs  []string          `json:"scope_cve_ids,omitempty"`
+}
+
+type preV050Contract struct {
+	ProtocolVersion string `json:"protocol_version"`
+	Facts           []any  `json:"facts"`
+}
+
 func TestServeOneSpanAndTraceContextGating(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		protocol string
-		wantJSON bool
 	}{
-		{name: "v1alpha1 env only", protocol: "collector-sdk/v1alpha1", wantJSON: false},
-		{name: "v1alpha2 env only", protocol: "collector-sdk/v1alpha2", wantJSON: false},
-		{name: "v1alpha3 json and env", protocol: "collector-sdk/v1alpha3", wantJSON: true},
-		{name: "v1alpha4 json and env", protocol: "collector-sdk/v1alpha4", wantJSON: true},
+		{name: "v1alpha1 env only", protocol: "collector-sdk/v1alpha1"},
+		{name: "v1alpha2 env only", protocol: "collector-sdk/v1alpha2"},
+		{name: "v1alpha3 env only", protocol: "collector-sdk/v1alpha3"},
+		{name: "v1alpha4 env only", protocol: "collector-sdk/v1alpha4"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -332,12 +368,23 @@ func TestServeOneSpanAndTraceContextGating(t *testing.T) {
 				t.Fatal("runner ctx carried no valid span (env trace propagation would be empty)")
 			}
 			contract := string(runner.contracts[0])
-			hasTraceContext := strings.Contains(contract, `"trace_context"`)
-			if hasTraceContext != tc.wantJSON {
-				t.Errorf("trace_context present = %v, want %v for %s (contract %s)", hasTraceContext, tc.wantJSON, tc.protocol, contract)
+			if strings.Contains(contract, `"trace_context"`) {
+				t.Errorf("trace_context must never ride the wire for %s (contract %s)", tc.protocol, contract)
 			}
-			if tc.wantJSON && !strings.Contains(contract, spans[0].SpanContext().TraceID().String()) {
-				t.Errorf("trace_context does not carry the claim span trace id: %s", contract)
+			// Pre-v0.5.0 satellites strict-decode with
+			// DisallowUnknownFields: the request must decode into the
+			// v0.4.1 Request shape for every protocol version. Trace
+			// propagation is env-only, proven by the valid span in the
+			// runner ctx above (adapter.childEnv mints
+			// TRACEPARENT/TRACESTATE from it; see adapter tests).
+			dec := json.NewDecoder(strings.NewReader(contract))
+			dec.DisallowUnknownFields()
+			var strict preV050Request
+			if err := dec.Decode(&strict); err != nil {
+				t.Errorf("strict pre-v0.5.0 decode for %s: %v (contract %s)", tc.protocol, err, contract)
+			}
+			if strict.ProtocolVersion != tc.protocol {
+				t.Errorf("strict protocol = %q, want %q", strict.ProtocolVersion, tc.protocol)
 			}
 		})
 	}
@@ -379,11 +426,15 @@ func TestMergeDiagnosticsPagesAndVerdict(t *testing.T) {
 	if verdict.Bytes != 5 || verdict.AWS.DroppedRecords != 3 {
 		t.Errorf("verdict merge = %+v, want src only", verdict)
 	}
-	if cloned := mergeAWS(nil, src.AWS); cloned == nil || cloned.Posture == nil || len(cloned.Services) != 2 {
-		t.Errorf("mergeAWS into nil = %+v, want clone", cloned)
+	if cloned := cutovercontract.MergeAWSReadTimings(nil, src.AWS); cloned == nil || cloned.Posture == nil || len(cloned.Services) != 2 {
+		t.Errorf("MergeAWSReadTimings into nil = %+v, want clone", cloned)
 	}
-	if saturatingAdd(1<<62, 1<<62) != 1<<63-1 {
-		t.Error("saturatingAdd did not saturate")
+	saturated := cutovercontract.MergeAWSReadTimings(
+		&cutovercontract.AWSReadTimings{Services: []cutovercontract.AWSServiceReadTiming{{Service: "ec2", DurationMS: 1 << 62}}},
+		&cutovercontract.AWSReadTimings{Services: []cutovercontract.AWSServiceReadTiming{{Service: "ec2", DurationMS: 1 << 62}}},
+	)
+	if saturated.Services[0].DurationMS != 1<<63-1 {
+		t.Error("MergeAWSReadTimings did not saturate")
 	}
 }
 

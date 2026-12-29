@@ -23,9 +23,10 @@ commits and completes. Dark (health-only) by default.
   Prometheus client APIs (`cmd/extension-host/boundary_test.go` and
   the CI `boundary` lane enforce this; widening needs a deliberate,
   reviewed edit to both).
-- `trace_context` goes in the child JSON request **only** on
-  `collector-sdk/v1alpha3`/`v1alpha4`; `TRACEPARENT`/`TRACESTATE`
-  env vars go to every child.
+- Never emit wire `trace_context` in the child JSON request on any
+  protocol version (`v1alpha1`–`v1alpha4`): pre-v0.5.0 satellites
+  strict-decode with `DisallowUnknownFields()` and reject it. Trace
+  propagation is `TRACEPARENT`/`TRACESTATE` env-only for every child.
 - Keep every `.go` file ≤ 500 lines; new helpers go in dedicated files.
 - MIT SPDX header on every Go file; no AI attribution anywhere.
 - Numbers/allowlisted constants only from child stderr; never relay a

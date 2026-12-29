@@ -16,7 +16,6 @@ import (
 
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
 	"github.com/eshu-hq/eshu-extension-host/internal/registry"
-	"github.com/eshu-hq/eshu-sdk/collector"
 	"github.com/eshu-hq/eshu-sdk/runtimecontract/telemetrycontract"
 )
 
@@ -41,12 +40,10 @@ type childRequest struct {
 	// stays byte-identical to the legacy single-call request, so
 	// satellites that never paginate never observe it.
 	Continuation *pageContinuation `json:"continuation,omitempty"`
-	// TraceContext carries the host claim span's W3C context on
-	// v1alpha3/v1alpha4 requests only. The SDK rejects it on
-	// v1alpha1/v1alpha2, so it stays nil there (omitempty keeps those
-	// requests byte-identical) and the child joins the trace through
-	// TRACEPARENT/TRACESTATE env vars instead.
-	TraceContext *collector.TraceContext `json:"trace_context,omitempty"`
+	// No trace_context field ever rides this request. Pre-v0.5.0
+	// satellites (eshu-sdk/collector@v0.4.1) strict-decode with
+	// DisallowUnknownFields on every protocol version, so trace
+	// propagation is TRACEPARENT/TRACESTATE env-only (adapter.childEnv).
 }
 
 // childClaim is the claimed-epoch half of the child request. SourceSystem
@@ -277,7 +274,7 @@ func serveOne(ctx context.Context, cfg Config, runner cutovercontract.Runner, pl
 		failClaim(ctx, cfg, plane, lease, *enrichFail)
 		return
 	}
-	contract := contractForTraced(ctx, cfg, lease, enriched)
+	contract := contractForEnriched(cfg, lease, enriched)
 	outcome, runErr := runDetailed(ctx, runner, contract)
 	if runErr != nil {
 		close(done)
@@ -395,17 +392,9 @@ func contractFor(cfg Config, lease cutovercontract.Lease) []byte {
 	return contractForEnriched(cfg, lease, claimEnrichment{config: cloneExtensionConfig(cfg.ExtensionConfig)})
 }
 
-// contractForTraced renders the child request under the claim span:
-// trace_context rides the JSON body only on v1alpha3/v1alpha4.
-func contractForTraced(ctx context.Context, cfg Config, lease cutovercontract.Lease, enriched claimEnrichment) []byte {
-	enriched.traceContext = traceContextFor(ctx, cfg)
-	return contractForEnriched(cfg, lease, enriched)
-}
-
 func contractForEnriched(cfg Config, lease cutovercontract.Lease, enriched claimEnrichment) []byte {
 	raw, err := json.Marshal(childRequest{
 		ProtocolVersion: cfg.protocolVersion(),
-		TraceContext:    enriched.traceContext,
 		Claim: childClaim{
 			ComponentID:   cfg.ProducerID,
 			InstanceID:    cfg.CollectorInstanceID,

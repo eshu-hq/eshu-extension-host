@@ -11,7 +11,6 @@ import (
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
 	"github.com/eshu-hq/eshu-extension-host/internal/hosttelemetry"
 	"github.com/eshu-hq/eshu-sdk/collector"
-	sdkotel "github.com/eshu-hq/eshu-sdk/otel"
 	"github.com/eshu-hq/eshu-sdk/runtimecontract/telemetrycontract"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -62,25 +61,11 @@ func startClaimSpan(ctx context.Context, cfg Config, lease cutovercontract.Lease
 		))
 }
 
-// protocolAdmitsTraceContext reports whether the child JSON request
-// may carry trace_context. The SDK gates the field to v1alpha3 and
-// v1alpha4: strict v1alpha1/v1alpha2 decoders reject it, so those
-// children receive trace context only through TRACEPARENT/TRACESTATE
-// environment variables (adapter.childEnv).
-func protocolAdmitsTraceContext(protocol string) bool {
-	return protocol == collector.ProtocolVersionV1Alpha3 ||
-		protocol == collector.ProtocolVersionV1Alpha4
-}
-
-// traceContextFor returns the W3C trace context to embed in one child
-// request, or nil when the protocol does not admit the field or no
-// valid span is active.
-func traceContextFor(ctx context.Context, cfg Config) *collector.TraceContext {
-	if !protocolAdmitsTraceContext(cfg.protocolVersion()) {
-		return nil
-	}
-	return sdkotel.InjectTraceContext(ctx)
-}
+// Trace propagation to children is env-only on every protocol
+// version (v1alpha1–v1alpha4): adapter.childEnv mints
+// TRACEPARENT/TRACESTATE from the claim span. No trace_context JSON
+// field is ever emitted, because pre-v0.5.0 satellites strict-decode
+// requests with DisallowUnknownFields and would reject it.
 
 // runDetailed invokes the runner through the detailed seam when it
 // implements it, falling back to the plain runner otherwise.
@@ -108,59 +93,10 @@ func mergeDiagnostics(dst, src cutovercontract.StderrDiagnostics, verdict bool) 
 	if src.Seed != nil {
 		dst.Seed = src.Seed
 	}
-	dst.AWS = mergeAWS(dst.AWS, src.AWS)
+	dst.AWS = cutovercontract.MergeAWSReadTimings(dst.AWS, src.AWS)
 	dst.Bytes += src.Bytes
 	dst.Truncated = dst.Truncated || src.Truncated
 	return dst
-}
-
-// mergeAWS sums two AWS timing aggregates with saturation.
-func mergeAWS(dst, src *cutovercontract.AWSReadTimings) *cutovercontract.AWSReadTimings {
-	if src == nil {
-		return dst
-	}
-	if dst == nil {
-		clone := *src
-		if src.Posture != nil {
-			p := *src.Posture
-			clone.Posture = &p
-		}
-		clone.Services = append([]cutovercontract.AWSServiceReadTiming(nil), src.Services...)
-		return &clone
-	}
-	totals := make(map[string]int64, len(dst.Services)+len(src.Services))
-	for _, e := range dst.Services {
-		totals[e.Service] = saturatingAdd(totals[e.Service], e.DurationMS)
-	}
-	for _, e := range src.Services {
-		totals[e.Service] = saturatingAdd(totals[e.Service], e.DurationMS)
-	}
-	merged := &cutovercontract.AWSReadTimings{
-		DroppedRecords: saturatingAdd(dst.DroppedRecords, src.DroppedRecords),
-		Truncated:      dst.Truncated || src.Truncated,
-	}
-	names := make([]string, 0, len(totals))
-	for name := range totals {
-		names = append(names, name)
-	}
-	sortStrings(names)
-	for _, name := range names {
-		merged.Services = append(merged.Services, cutovercontract.AWSServiceReadTiming{Service: name, DurationMS: totals[name]})
-	}
-	if dst.Posture != nil || src.Posture != nil {
-		p := &cutovercontract.AWSPostureReadFigures{}
-		if dst.Posture != nil {
-			*p = *dst.Posture
-		}
-		if src.Posture != nil {
-			p.DurationMS = saturatingAdd(p.DurationMS, src.Posture.DurationMS)
-			p.CoveragePages = saturatingAdd(p.CoveragePages, src.Posture.CoveragePages)
-			p.FindingPages = saturatingAdd(p.FindingPages, src.Posture.FindingPages)
-			p.Rows = saturatingAdd(p.Rows, src.Posture.Rows)
-		}
-		merged.Posture = p
-	}
-	return merged
 }
 
 // recordClaimResult emits the one per-claim observability record:

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // envMap flattens KEY=VALUE entries for assertions.
@@ -59,6 +60,30 @@ func TestChildEnvPassesTraceAndAllowlistedOTLP(t *testing.T) {
 	}
 	if got["PATH"] != "/usr/bin" {
 		t.Error("ordinary env (PATH) not preserved")
+	}
+}
+
+func TestChildEnvPropagatesTraceStateFromSpanContext(t *testing.T) {
+	t.Parallel()
+	ts, err := trace.ParseTraceState("eshu=active,vendor=1")
+	if err != nil {
+		t.Fatalf("ParseTraceState: %v", err)
+	}
+	sc := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    trace.TraceID{0x4b, 0xf9, 0x2f, 0x35, 0x77, 0xb3, 0x4d, 0xa6, 0xa3, 0xce, 0x92, 0x9d, 0x0e, 0x0e, 0x47, 0x36},
+		SpanID:     trace.SpanID{0x00, 0xf0, 0x67, 0xaa, 0x0b, 0xa9, 0x02, 0xb7},
+		TraceFlags: trace.FlagsSampled,
+		TraceState: ts,
+		Remote:     true,
+	})
+	ctx := trace.ContextWithSpanContext(context.Background(), sc)
+	runner := ProcessRunner{}
+	got := envMap(runner.childEnv(ctx, []string{"TRACESTATE=stale=1"}))
+	if !strings.Contains(got["TRACEPARENT"], sc.TraceID().String()) {
+		t.Errorf("TRACEPARENT = %q, want trace %s", got["TRACEPARENT"], sc.TraceID())
+	}
+	if got["TRACESTATE"] != "eshu=active,vendor=1" {
+		t.Errorf("TRACESTATE = %q, want span tracestate (env-only propagation)", got["TRACESTATE"])
 	}
 }
 

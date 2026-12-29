@@ -334,55 +334,5 @@ func sortedAWSServiceTimings(totals map[string]int64) []AWSServiceReadTiming {
 	return out
 }
 
-// mergeAWSReadTimings combines two per-page timing aggregates,
-// summing with saturating arithmetic and ORing truncation.
-func mergeAWSReadTimings(dst, src *AWSReadTimings) *AWSReadTimings {
-	if src == nil {
-		return dst
-	}
-	if dst == nil {
-		return cloneAWSReadTimings(src)
-	}
-	totals := make(map[string]int64, len(dst.Services)+len(src.Services))
-	for _, entry := range dst.Services {
-		totals[entry.Service] = saturatingAddInt64(totals[entry.Service], entry.DurationMS)
-	}
-	for _, entry := range src.Services {
-		totals[entry.Service] = saturatingAddInt64(totals[entry.Service], entry.DurationMS)
-	}
-	var posture *AWSPostureReadFigures
-	if dst.Posture != nil || src.Posture != nil {
-		posture = &AWSPostureReadFigures{}
-		if dst.Posture != nil {
-			*posture = *dst.Posture
-		}
-		if src.Posture != nil {
-			posture.DurationMS = saturatingAddInt64(posture.DurationMS, src.Posture.DurationMS)
-			posture.CoveragePages = saturatingAddInt64(posture.CoveragePages, src.Posture.CoveragePages)
-			posture.FindingPages = saturatingAddInt64(posture.FindingPages, src.Posture.FindingPages)
-			posture.Rows = saturatingAddInt64(posture.Rows, src.Posture.Rows)
-		}
-	}
-	return &AWSReadTimings{
-		Services:       sortedAWSServiceTimings(totals),
-		Posture:        posture,
-		DroppedRecords: saturatingAddInt64(dst.DroppedRecords, src.DroppedRecords),
-		Truncated:      dst.Truncated || src.Truncated,
-	}
-}
-
-// cloneAWSReadTimings deep-copies one aggregate.
-func cloneAWSReadTimings(src *AWSReadTimings) *AWSReadTimings {
-	if src == nil {
-		return nil
-	}
-	out := &AWSReadTimings{DroppedRecords: src.DroppedRecords, Truncated: src.Truncated}
-	if len(src.Services) > 0 {
-		out.Services = append([]AWSServiceReadTiming(nil), src.Services...)
-	}
-	if src.Posture != nil {
-		p := *src.Posture
-		out.Posture = &p
-	}
-	return out
-}
+// Cross-page merging lives in cutovercontract.MergeAWSReadTimings,
+// shared with the worker so the two merges cannot drift.

@@ -115,6 +115,10 @@ func TestForgedReplayCannotBreakMetricsScrape(t *testing.T) {
 	if telem.recorder.DroppedReplaySeries() != 1 {
 		t.Errorf("dropped = %d, want the forged reserved series", telem.recorder.DroppedReplaySeries())
 	}
+	if body := rec.Body.String(); !strings.Contains(body, "eshu_dp_component_extension_telemetry_replay_drops") ||
+		!strings.Contains(body, `reason="reserved_name"`) {
+		t.Errorf("/metrics lacks observable replay drop counter with reason label:\n%s", body)
+	}
 }
 
 func TestHostTelemetryNilSafe(t *testing.T) {

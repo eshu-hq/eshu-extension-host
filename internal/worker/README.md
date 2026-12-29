@@ -9,4 +9,6 @@ grant, then commits + completes or fails retryable/terminal with
 exponential backoff and an attempt budget. Every claim emits one
 `component extension result` record through the telemetry seam —
 see the [telemetry reference](../../docs/reference/telemetry.md).
-`trace_context` rides the child request only on `v1alpha3`/`v1alpha4`.
+No wire `trace_context` is ever emitted; trace propagation to
+children is `TRACEPARENT`/`TRACESTATE` env-only on every protocol
+version (`v1alpha1`–`v1alpha4`).
