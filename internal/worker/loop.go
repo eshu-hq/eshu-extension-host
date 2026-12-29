@@ -251,16 +251,17 @@ const maxLoggedResultState = 64
 // failing it. Cancellation abandons the outcome calls; the held lease
 // expires plane-side.
 func serveOne(ctx context.Context, cfg Config, runner cutovercontract.Runner, plane cutovercontract.ClaimPlane, lease cutovercontract.Lease) {
+	done := make(chan struct{})
+	go heartbeatLoop(ctx, plane, lease, cfg.HeartbeatInterval, done)
 	enriched, enrichFail := enrichClaim(ctx, cfg, plane, lease)
 	if enrichFail != nil {
+		close(done)
 		if ctx.Err() != nil {
 			return
 		}
 		failClaim(ctx, cfg, plane, lease, *enrichFail)
 		return
 	}
-	done := make(chan struct{})
-	go heartbeatLoop(ctx, plane, lease, cfg.HeartbeatInterval, done)
 	contract := contractForEnriched(cfg, lease, enriched)
 	result, runErr := runner.RunCollector(ctx, contract)
 	if runErr != nil {

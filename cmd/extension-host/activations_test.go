@@ -32,6 +32,8 @@ func writeActivationsFile(t *testing.T, content string) string {
 func TestMultiActivationConcurrentLoopsAndCleanCancel(t *testing.T) {
 	var mu sync.Mutex
 	seenInstances := map[string]int{}
+	bothPolled := make(chan struct{})
+	var closeBoth sync.Once
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/workflow.v1/ClaimNext" {
@@ -39,6 +41,9 @@ func TestMultiActivationConcurrentLoopsAndCleanCancel(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			mu.Lock()
 			seenInstances[req.Selector.CollectorInstanceID]++
+			if seenInstances["inst-a"] > 0 && seenInstances["inst-b"] > 0 {
+				closeBoth.Do(func() { close(bothPolled) })
+			}
 			mu.Unlock()
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -100,20 +105,12 @@ func TestMultiActivationConcurrentLoopsAndCleanCancel(t *testing.T) {
 		done <- runWithContext(ctx, []string{"--claims-enabled", "--dry-run", "--admin-listen=127.0.0.1:0"}, io.Discard, &stderr)
 	}()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	select {
+	case <-bothPolled:
+	case <-time.After(5 * time.Second):
 		mu.Lock()
-		both := seenInstances["inst-a"] > 0 && seenInstances["inst-b"] > 0
+		gotA, gotB := seenInstances["inst-a"], seenInstances["inst-b"]
 		mu.Unlock()
-		if both {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	mu.Lock()
-	gotA, gotB := seenInstances["inst-a"], seenInstances["inst-b"]
-	mu.Unlock()
-	if gotA == 0 || gotB == 0 {
 		t.Fatalf("expected both activations to poll concurrently, got inst-a=%d inst-b=%d; stderr=%s", gotA, gotB, stderr.String())
 	}
 
