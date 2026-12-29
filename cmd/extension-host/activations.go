@@ -180,7 +180,7 @@ func buildOneActivation(
 	}
 	sdkProtocol, err := registry.SDKProtocolFor(strings.TrimSpace(spec.SDKProtocol), componentHome)
 	if err != nil {
-		return preparedActivation{}, fmt.Errorf("%s[%d]: %w", envActivationsPath, index, err)
+		return preparedActivation{}, fmt.Errorf("%s[%d]: sdk_protocol is invalid or could not be resolved", envActivationsPath, index)
 	}
 	if spec.MaxResultPages < 0 {
 		return preparedActivation{}, fmt.Errorf("%s[%d]: max_result_pages must be non-negative", envActivationsPath, index)
@@ -297,7 +297,7 @@ func resolveActivationCollectorPath(index int, collectorPath, componentHome stri
 	}
 	resolved, err := registry.ResolveCollectorBinary(componentHome)
 	if err != nil {
-		return "", fmt.Errorf("%s[%d]: component_home collector binary could not be resolved: %w", envActivationsPath, index, err)
+		return "", fmt.Errorf("%s[%d]: component_home collector binary could not be resolved", envActivationsPath, index)
 	}
 	return resolved, nil
 }

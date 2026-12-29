@@ -173,6 +173,7 @@ func TestBuildMultiActivationsFailClosedValidation(t *testing.T) {
 		return string(b)
 	}
 
+	emptyHome := t.TempDir()
 	cases := []struct {
 		name     string
 		planeURL string
@@ -197,7 +198,7 @@ func TestBuildMultiActivationsFailClosedValidation(t *testing.T) {
 		{"non-object config_path", "https://plane.internal", baseEntry(map[string]any{"extension_config": nil, "config_path": badJSONCfg}), false, "config_path", badJSONCfg},
 		{"missing collector_path and home", "https://plane.internal", baseEntry(map[string]any{"collector_path": ""}), false, "collector_path", secretVal},
 		{"unexecutable collector_path", "https://plane.internal", baseEntry(map[string]any{"collector_path": nonExec}), false, "collector_path", nonExec},
-		{"empty component_home", "https://plane.internal", baseEntry(map[string]any{"collector_path": "", "component_home": t.TempDir()}), false, "component_home", ""},
+		{"empty component_home", "https://plane.internal", baseEntry(map[string]any{"collector_path": "", "component_home": emptyHome}), false, "component_home", emptyHome},
 		{"bad sdk_protocol", "https://plane.internal", baseEntry(map[string]any{"sdk_protocol": "v999"}), false, envActivationsPath, "v999"},
 		{"negative max_result_pages", "https://plane.internal", baseEntry(map[string]any{"max_result_pages": -1}), false, "max_result_pages", ""},
 		{"negative max_attempts", "https://plane.internal", baseEntry(map[string]any{"max_attempts": -1}), false, "max_attempts", ""},
