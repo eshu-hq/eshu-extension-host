@@ -122,8 +122,11 @@ func parseRetryAfter(headers http.Header, now time.Time) time.Duration {
 }
 
 func validAppID(id string) bool {
-	for _, r := range id {
-		if r <= 0x20 || r == 0x7f {
+	if len(id) == 0 || len(id) > 19 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] < '0' || id[i] > '9' {
 			return false
 		}
 	}

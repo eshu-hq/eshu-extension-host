@@ -24,11 +24,15 @@ text versions.
    the child's stdin.
 3. Heartbeat the lease while the child runs. The heartbeat interval is
    one third of the configured lease TTL.
-4. Read stdout with a 4 MiB cap. The output must be exactly one JSON
-   value. Trailing data or output over 4 MiB fails the claim. Child
-   stderr is captured in a bounded 16 KiB tail ring: on failure the
-   error carries redacted diagnostics (byte counts, the last redacted
-   line, validated numeric figures), never raw child bytes.
+4. Read stdout with a default 4 MiB cap unless
+   `ESHU_EXTENSIONHOST_STDOUT_LIMIT_BYTES` (single-activation mode) or
+   `stdout_limit_bytes` (multi-activation entry) raises it. The output
+   must be exactly one JSON value. Trailing data or output over the
+   configured cap fails the claim; downstream `CommitClaimFacts` still
+   enforces its own ~4 MiB body cap. Child stderr is captured in a
+   bounded 16 KiB tail ring: on failure the error carries redacted
+   diagnostics (byte counts, the last redacted line, validated numeric
+   figures), never raw child bytes.
 5. Handle the outcome:
    - When the result state is complete, commit the result bytes
      unchanged, then complete the claim.

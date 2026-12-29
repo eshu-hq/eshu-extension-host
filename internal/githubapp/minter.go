@@ -114,7 +114,7 @@ func FromEnvWithConfig(getenv func(string) string, apiBaseURL string, client *ht
 		return nil, fmt.Errorf("githubapp: partial configuration missing %s", strings.Join(missing, ", "))
 	}
 	if !validAppID(appID) {
-		return nil, fmt.Errorf("%s must not contain whitespace or control characters", EnvAppID)
+		return nil, fmt.Errorf("%s must be 1-19 ASCII digits", EnvAppID)
 	}
 	key, err := parseRSAPrivateKey(rawKey)
 	if err != nil {
@@ -131,7 +131,7 @@ func FromEnvWithConfig(getenv func(string) string, apiBaseURL string, client *ht
 func NewMinter(cfg Config) (*Minter, error) {
 	appID := strings.TrimSpace(cfg.AppID)
 	if appID == "" || !validAppID(appID) {
-		return nil, fmt.Errorf("%s is required and must not contain whitespace or control characters", EnvAppID)
+		return nil, fmt.Errorf("%s is required and must be 1-19 ASCII digits", EnvAppID)
 	}
 	key, err := parseRSAPrivateKey(cfg.PrivateKeyPEM)
 	if err != nil {

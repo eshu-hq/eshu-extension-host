@@ -86,6 +86,18 @@ func TestFromEnvPartialOrMalformedFailsClosedWithoutLeakingValues(t *testing.T) 
 			noLeak:  "bad id",
 		},
 		{
+			name:    "bad app id non-numeric",
+			env:     map[string]string{EnvAppID: "abc", EnvPrivateKey: pkcs1, EnvInstallations: `{"s1":1}`},
+			wantVar: EnvAppID,
+			noLeak:  "abc",
+		},
+		{
+			name:    "bad app id too long",
+			env:     map[string]string{EnvAppID: "12345678901234567890", EnvPrivateKey: pkcs1, EnvInstallations: `{"s1":1}`},
+			wantVar: EnvAppID,
+			noLeak:  "12345678901234567890",
+		},
+		{
 			name:    "malformed pem",
 			env:     map[string]string{EnvAppID: "123", EnvPrivateKey: secretKey, EnvInstallations: `{"s1":1}`},
 			wantVar: EnvPrivateKey,
