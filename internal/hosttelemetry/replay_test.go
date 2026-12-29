@@ -5,6 +5,7 @@ package hosttelemetry
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"github.com/eshu-hq/eshu-sdk/collector"
@@ -155,19 +156,86 @@ func TestReplayTelemetryReservedNamesAndBoundsChangeDrop(t *testing.T) {
 
 func TestReplayTelemetryCumulativeObservationBudget(t *testing.T) {
 	t.Parallel()
-	rec, _ := collectForTest(t)
-	mk := func(name string, count uint64) collector.HistogramDelta {
-		return collector.HistogramDelta{Name: name, Bounds: []float64{1}, BucketCounts: []uint64{count, 0}, Count: count, Sum: 1}
-	}
-	delta := &collector.Telemetry{Histograms: []collector.HistogramDelta{
-		mk("eshu_dp_budget_a", 600_000), mk("eshu_dp_budget_b", 600_000),
-	}}
-	if err := rec.ReplayTelemetry(context.Background(), delta); err != nil {
-		t.Fatalf("budget replay: %v", err)
-	}
-	if rec.DroppedReplaySeries() != 1 {
-		t.Errorf("dropped = %d, want the second histogram over the cumulative budget", rec.DroppedReplaySeries())
-	}
+	t.Run("cumulative_valid_deltas", func(t *testing.T) {
+		t.Parallel()
+		rec, collect := collectForTest(t)
+		delta := &collector.Telemetry{Histograms: []collector.HistogramDelta{
+			{Name: "eshu_dp_budget_a", Bounds: []float64{1}, BucketCounts: []uint64{300_000, 300_000}, Count: 600_000, Sum: 1},
+			{Name: "eshu_dp_budget_zero", Bounds: []float64{1}, BucketCounts: []uint64{0, 0}, Count: 0, Sum: 0},
+			{Name: "eshu_dp_budget_b", Bounds: []float64{1}, BucketCounts: []uint64{300_000, 300_000}, Count: 600_000, Sum: 1},
+		}}
+		if err := rec.ReplayTelemetry(context.Background(), delta); err != nil {
+			t.Fatalf("budget replay: %v", err)
+		}
+		if rec.DroppedReplaySeries() != 1 {
+			t.Errorf("dropped = %d, want 1 over the cumulative budget", rec.DroppedReplaySeries())
+		}
+		if got := dropReasonTotal(t, collect(), "observation_budget"); got != 1 {
+			t.Errorf("observation_budget drops = %d, want 1", got)
+		}
+	})
+	t.Run("bucket_counts_exceed_budget_despite_small_count", func(t *testing.T) {
+		t.Parallel()
+		rec, collect := collectForTest(t)
+		ctx := context.Background()
+		budget := uint64(10)
+		// Normal histogram deducts actual BucketCounts sum (4 + 3 = 7), leaving 3.
+		rec.replayHistogramDelta(ctx, collector.HistogramDelta{
+			Name: "eshu_dp_budget_ok", Bounds: []float64{1}, BucketCounts: []uint64{4, 3}, Count: 7, Sum: 1,
+		}, &budget)
+		if budget != 3 {
+			t.Fatalf("remaining budget = %d, want 3", budget)
+		}
+		// Zero-count histogram passes cleanly without consuming budget.
+		rec.replayHistogramDelta(ctx, collector.HistogramDelta{
+			Name: "eshu_dp_budget_empty", Bounds: []float64{1}, BucketCounts: []uint64{0, 0}, Count: 0, Sum: 0,
+		}, &budget)
+		if budget != 3 {
+			t.Fatalf("remaining budget after zero histogram = %d, want 3", budget)
+		}
+		// Count (1) fits in remaining budget (3), but BucketCounts sum (4) exceeds it.
+		rec.replayHistogramDelta(ctx, collector.HistogramDelta{
+			Name: "eshu_dp_budget_mutant", Bounds: []float64{1}, BucketCounts: []uint64{2, 2}, Count: 1, Sum: 1,
+		}, &budget)
+		// Overflowing BucketCounts sum saturates to math.MaxUint64 and drops instead of wrapping.
+		rec.replayHistogramDelta(ctx, collector.HistogramDelta{
+			Name: "eshu_dp_budget_overflow", Bounds: []float64{1}, BucketCounts: []uint64{math.MaxUint64, 1}, Count: 1, Sum: 1,
+		}, &budget)
+		if budget != 3 {
+			t.Fatalf("remaining budget after drops = %d, want 3", budget)
+		}
+		if got := rec.DroppedReplaySeries(); got != 2 {
+			t.Fatalf("dropped = %d, want 2", got)
+		}
+		if got := replaySeriesLen(rec); got != 2 {
+			t.Fatalf("series len = %d, want 2 admitted", got)
+		}
+		if got := dropReasonTotal(t, collect(), "observation_budget"); got != 2 {
+			t.Fatalf("observation_budget drops = %d, want 2", got)
+		}
+	})
+	t.Run("saturating_bucket_count_sum", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name   string
+			counts []uint64
+			want   uint64
+		}{
+			{name: "nil", counts: nil, want: 0},
+			{name: "empty", counts: []uint64{}, want: 0},
+			{name: "zeros", counts: []uint64{0, 0}, want: 0},
+			{name: "normal", counts: []uint64{10, 20, 30}, want: 60},
+			{name: "exact_max", counts: []uint64{math.MaxUint64, 0}, want: math.MaxUint64},
+			{name: "overflow_by_one", counts: []uint64{math.MaxUint64, 1}, want: math.MaxUint64},
+			{name: "overflow_partial", counts: []uint64{math.MaxUint64 - 5, 10}, want: math.MaxUint64},
+			{name: "overflow_halves", counts: []uint64{math.MaxUint64/2 + 1, math.MaxUint64/2 + 1}, want: math.MaxUint64},
+		}
+		for _, tc := range cases {
+			if got := saturatingBucketCountSum(tc.counts); got != tc.want {
+				t.Errorf("%s: saturatingBucketCountSum(%v) = %d, want %d", tc.name, tc.counts, got, tc.want)
+			}
+		}
+	})
 }
 
 func TestReplayTelemetrySeriesCapDrops(t *testing.T) {

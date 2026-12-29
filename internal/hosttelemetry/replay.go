@@ -94,41 +94,52 @@ func (r *Recorder) ReplayTelemetry(ctx context.Context, delta *collector.Telemet
 	}
 	observationBudget := uint64(MaxReplayHistogramObservations)
 	for _, h := range delta.Histograms {
-		if reservedReplayName(h.Name) {
-			r.countDropped(ctx, dropReservedName)
-			continue
-		}
-		if replayLabelsRejected(h.Labels) {
-			r.countDropped(ctx, dropInvalidLabel)
-			continue
-		}
-		labels, ok := normalizeLabels(h.Labels)
-		if !ok {
-			r.countDropped(ctx, dropInvalidLabel)
-			continue
-		}
-		if histogramValueRejected(h) {
-			r.countDropped(ctx, dropInvalidValue)
-			continue
-		}
-		if h.Count > observationBudget {
-			r.countDropped(ctx, dropObservationBudget)
-			continue
-		}
-		hist, ok := r.replayHistogram(ctx, h, labels)
-		if !ok {
-			continue
-		}
-		observationBudget -= h.Count
-		opt := metric.WithAttributeSet(labelsToSet(labels))
-		for bucket, count := range h.BucketCounts {
-			value := bucketRepresentative(h.Bounds, bucket)
-			for i := uint64(0); i < count; i++ {
-				hist.Record(ctx, value, opt)
-			}
-		}
+		r.replayHistogramDelta(ctx, h, &observationBudget)
 	}
 	return nil
+}
+
+// replayHistogramDelta replays one histogram delta against the
+// remaining per-call observationBudget, budgeting actual BucketCounts
+// expansions rather than trusting h.Count.
+func (r *Recorder) replayHistogramDelta(ctx context.Context, h collector.HistogramDelta, observationBudget *uint64) {
+	if reservedReplayName(h.Name) {
+		r.countDropped(ctx, dropReservedName)
+		return
+	}
+	if replayLabelsRejected(h.Labels) {
+		r.countDropped(ctx, dropInvalidLabel)
+		return
+	}
+	labels, ok := normalizeLabels(h.Labels)
+	if !ok {
+		r.countDropped(ctx, dropInvalidLabel)
+		return
+	}
+	if histogramValueRejected(h) {
+		r.countDropped(ctx, dropInvalidValue)
+		return
+	}
+	need := saturatingBucketCountSum(h.BucketCounts)
+	if need > *observationBudget {
+		r.countDropped(ctx, dropObservationBudget)
+		return
+	}
+	hist, ok := r.replayHistogram(ctx, h, labels)
+	if !ok {
+		return
+	}
+	if need == 0 {
+		return
+	}
+	*observationBudget -= need
+	opt := metric.WithAttributeSet(labelsToSet(labels))
+	for bucket, count := range h.BucketCounts {
+		value := bucketRepresentative(h.Bounds, bucket)
+		for i := uint64(0); i < count; i++ {
+			hist.Record(ctx, value, opt)
+		}
+	}
 }
 
 // countDropped records one dropped replay series thread-safely.
@@ -305,6 +316,20 @@ func (r *Recorder) initReplayLocked() {
 	if r.replayFamilies == nil {
 		r.replayFamilies = make(map[string]string)
 	}
+}
+
+// saturatingBucketCountSum returns the sum of counts, saturating at
+// math.MaxUint64 on uint64 overflow so observation-budget comparisons
+// can never wrap below the cap.
+func saturatingBucketCountSum(counts []uint64) uint64 {
+	var total uint64
+	for _, c := range counts {
+		if c > math.MaxUint64-total {
+			return math.MaxUint64
+		}
+		total += c
+	}
+	return total
 }
 
 // sameFloat64s reports whether two bound slices are identical.
