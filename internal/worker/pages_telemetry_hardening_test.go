@@ -12,6 +12,44 @@ import (
 	"github.com/eshu-hq/eshu-sdk/collector"
 )
 
+// Cross-page same (Name,Labels) with different Unit must drop the
+// later conflicting series, never append a duplicate that makes
+// agg.Validate() fail and wipe all telemetry for the claim.
+func TestAggregateTelemetryCrossPageUnitMismatch(t *testing.T) {
+	t.Parallel()
+	labels := map[string]string{"outcome": "ok"}
+	agg := aggregateTelemetry(nil, &collector.Telemetry{
+		Counters:   []collector.CounterDelta{{Name: "eshu_dp_u", Unit: "1", Labels: labels, Value: 3}},
+		Histograms: []collector.HistogramDelta{{Name: "eshu_dp_uh", Unit: "1", Labels: labels, Bounds: []float64{1}, BucketCounts: []uint64{1, 0}, Count: 1, Sum: 1}},
+	})
+	agg = aggregateTelemetry(agg, &collector.Telemetry{
+		Counters: []collector.CounterDelta{
+			{Name: "eshu_dp_u", Unit: "s", Labels: labels, Value: 5},
+			{Name: "eshu_dp_other", Unit: "s", Labels: labels, Value: 7},
+		},
+		Histograms: []collector.HistogramDelta{{Name: "eshu_dp_uh", Unit: "s", Labels: labels, Bounds: []float64{1}, BucketCounts: []uint64{2, 0}, Count: 2, Sum: 2}},
+	})
+	if err := agg.Validate(); err != nil {
+		t.Fatalf("aggregate invalid after unit mismatch: %v (%+v)", err, agg)
+	}
+	if len(agg.Counters) != 2 || agg.Counters[0].Value != 3 || agg.Counters[0].Unit != "1" {
+		t.Fatalf("counters = %+v, want first-page series kept + other appended", agg.Counters)
+	}
+	if len(agg.Histograms) != 1 || agg.Histograms[0].Count != 1 {
+		t.Fatalf("histograms = %+v, want first-page series only", agg.Histograms)
+	}
+	if telemetryJSON(agg) == nil {
+		t.Fatal("telemetryJSON nil, want valid aggregate preserved")
+	}
+	// Same-unit merge still sums.
+	agg = aggregateTelemetry(agg, &collector.Telemetry{
+		Counters: []collector.CounterDelta{{Name: "eshu_dp_u", Unit: "1", Labels: labels, Value: 2}},
+	})
+	if agg.Counters[0].Value != 5 {
+		t.Fatalf("same-unit merge value = %v, want 5", agg.Counters[0].Value)
+	}
+}
+
 func TestParsePagedResultValidatesTelemetryIndependently(t *testing.T) {
 	t.Parallel()
 	invalid := []byte(`{"protocol_version":"collector-sdk/v1alpha3","state":"complete","facts":[],"statuses":[],"telemetry":{"counters":[{"name":"eshu_dp_bad","value":-1}]}}`)

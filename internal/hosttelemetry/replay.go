@@ -34,17 +34,18 @@ const MaxReplayHistogramObservations = 1_000_000
 type replayDropReason string
 
 const (
-	dropInvalidDelta      replayDropReason = "invalid_delta"
-	dropReservedName      replayDropReason = "reserved_name"
-	dropInvalidLabel      replayDropReason = "invalid_label"
-	dropInvalidValue      replayDropReason = "invalid_value"
-	dropKindConflict      replayDropReason = "kind_conflict"
-	dropBoundsMismatch    replayDropReason = "bounds_mismatch"
-	dropInstrumentCap     replayDropReason = "instrument_cap"
-	dropSeriesCap         replayDropReason = "series_cap"
-	dropObservationBudget replayDropReason = "observation_budget"
-	replayKindCounter                      = "counter"
-	replayKindHistogram                    = "histogram"
+	dropInvalidDelta       replayDropReason = "invalid_delta"
+	dropReservedName       replayDropReason = "reserved_name"
+	dropInvalidLabel       replayDropReason = "invalid_label"
+	dropInvalidValue       replayDropReason = "invalid_value"
+	dropKindConflict       replayDropReason = "kind_conflict"
+	dropInstrumentConflict replayDropReason = "instrument_conflict"
+	dropBoundsMismatch     replayDropReason = "bounds_mismatch"
+	dropInstrumentCap      replayDropReason = "instrument_cap"
+	dropSeriesCap          replayDropReason = "series_cap"
+	dropObservationBudget  replayDropReason = "observation_budget"
+	replayKindCounter                       = "counter"
+	replayKindHistogram                     = "histogram"
 )
 
 // ReplayTelemetry cumulatively replays one validated
@@ -53,8 +54,10 @@ const (
 // bucket's upper bound. Series are dropped whole (never folded into
 // invented labels) when the name is host-reserved, a label key/value
 // matches a rejected class, a histogram value is negative/non-finite,
-// the normalized name was replayed as the other kind, bounds change,
-// or a cap is reached. Every drop increments MetricReplayDrops with
+// the normalized name was replayed as the other kind or with another
+// unit, another instrument already owns its Prometheus-exported
+// family name, two label keys collapse to one Prometheus label name,
+// bounds change, or a cap is reached. Every drop increments MetricReplayDrops with
 // its closed reason. A series slot is consumed only after every check
 // and instrument registration succeeds.
 func (r *Recorder) ReplayTelemetry(ctx context.Context, delta *collector.Telemetry) error {
@@ -74,15 +77,20 @@ func (r *Recorder) ReplayTelemetry(ctx context.Context, delta *collector.Telemet
 			r.countDropped(ctx, dropInvalidLabel)
 			continue
 		}
+		labels, ok := normalizeLabels(c.Labels)
+		if !ok {
+			r.countDropped(ctx, dropInvalidLabel)
+			continue
+		}
 		if math.IsNaN(c.Value) || math.IsInf(c.Value, 0) || c.Value < 0 {
 			r.countDropped(ctx, dropInvalidValue)
 			continue
 		}
-		counter, ok := r.replayCounter(ctx, c)
+		counter, ok := r.replayCounter(ctx, c, labels)
 		if !ok {
 			continue
 		}
-		counter.Add(ctx, c.Value, metric.WithAttributeSet(labelsToSet(c.Labels)))
+		counter.Add(ctx, c.Value, metric.WithAttributeSet(labelsToSet(labels)))
 	}
 	observationBudget := uint64(MaxReplayHistogramObservations)
 	for _, h := range delta.Histograms {
@@ -94,6 +102,11 @@ func (r *Recorder) ReplayTelemetry(ctx context.Context, delta *collector.Telemet
 			r.countDropped(ctx, dropInvalidLabel)
 			continue
 		}
+		labels, ok := normalizeLabels(h.Labels)
+		if !ok {
+			r.countDropped(ctx, dropInvalidLabel)
+			continue
+		}
 		if histogramValueRejected(h) {
 			r.countDropped(ctx, dropInvalidValue)
 			continue
@@ -102,12 +115,12 @@ func (r *Recorder) ReplayTelemetry(ctx context.Context, delta *collector.Telemet
 			r.countDropped(ctx, dropObservationBudget)
 			continue
 		}
-		hist, ok := r.replayHistogram(ctx, h)
+		hist, ok := r.replayHistogram(ctx, h, labels)
 		if !ok {
 			continue
 		}
 		observationBudget -= h.Count
-		opt := metric.WithAttributeSet(labelsToSet(h.Labels))
+		opt := metric.WithAttributeSet(labelsToSet(labels))
 		for bucket, count := range h.BucketCounts {
 			value := bucketRepresentative(h.Bounds, bucket)
 			for i := uint64(0); i < count; i++ {
@@ -151,15 +164,19 @@ func (r *Recorder) DroppedReplaySeries() int64 {
 // replayCounter returns the cached counter instrument for one delta.
 // All checks and registration happen once under r.mu; the series slot
 // is admitted only after they all succeed.
-func (r *Recorder) replayCounter(ctx context.Context, c collector.CounterDelta) (metric.Float64Counter, bool) {
+func (r *Recorder) replayCounter(ctx context.Context, c collector.CounterDelta, labels map[string]string) (metric.Float64Counter, bool) {
 	normalized := normalizeReplayName(c.Name)
 	key := replayKindCounter + "\x00" + normalized + "\x00" + c.Unit
-	series := key + "\x00" + seriesKey(c.Labels)
+	series := key + "\x00" + seriesKey(labels)
+	family := prometheusFamilyName(c.Name, c.Unit, true)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.initReplayLocked()
 	if kind, ok := r.replayKinds[normalized]; ok && kind != replayKindCounter {
 		r.dropLocked(ctx, dropKindConflict)
+		return nil, false
+	}
+	if !r.lockInstrumentLocked(ctx, normalized, c.Unit, family, key) {
 		return nil, false
 	}
 	inst, exists := r.replayCounters[key]
@@ -185,6 +202,8 @@ func (r *Recorder) replayCounter(ctx context.Context, c collector.CounterDelta) 
 		inst = registered
 	}
 	r.replayKinds[normalized] = replayKindCounter
+	r.replayUnits[normalized] = c.Unit
+	r.replayFamilies[family] = key
 	r.replaySeries[series] = struct{}{}
 	return inst, true
 }
@@ -193,15 +212,19 @@ func (r *Recorder) replayCounter(ctx context.Context, c collector.CounterDelta) 
 // delta, under the same admit-last discipline as replayCounter. A
 // normalized name already replayed as a counter, or a later bounds
 // change, drops without consuming a series slot.
-func (r *Recorder) replayHistogram(ctx context.Context, h collector.HistogramDelta) (metric.Float64Histogram, bool) {
+func (r *Recorder) replayHistogram(ctx context.Context, h collector.HistogramDelta, labels map[string]string) (metric.Float64Histogram, bool) {
 	normalized := normalizeReplayName(h.Name)
 	key := replayKindHistogram + "\x00" + normalized + "\x00" + h.Unit
-	series := key + "\x00" + seriesKey(h.Labels)
+	series := key + "\x00" + seriesKey(labels)
+	family := prometheusFamilyName(h.Name, h.Unit, false)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.initReplayLocked()
 	if kind, ok := r.replayKinds[normalized]; ok && kind != replayKindHistogram {
 		r.dropLocked(ctx, dropKindConflict)
+		return nil, false
+	}
+	if !r.lockInstrumentLocked(ctx, normalized, h.Unit, family, key) {
 		return nil, false
 	}
 	inst, exists := r.replayHists[key]
@@ -232,8 +255,31 @@ func (r *Recorder) replayHistogram(ctx context.Context, h collector.HistogramDel
 		inst = registered
 	}
 	r.replayKinds[normalized] = replayKindHistogram
+	r.replayUnits[normalized] = h.Unit
+	r.replayFamilies[family] = key
 	r.replaySeries[series] = struct{}{}
 	return inst, true
+}
+
+// lockInstrumentLocked reports whether an instrument may be admitted
+// under r.mu: one canonical unit per normalized base name, one
+// instrument per Prometheus-exported family name, and no exported
+// family in a host-reserved namespace (suffix forgeries included).
+// It only checks; callers record ownership after registration.
+func (r *Recorder) lockInstrumentLocked(ctx context.Context, normalized, unit, family, key string) bool {
+	if reservedReplayName(family) {
+		r.dropLocked(ctx, dropReservedName)
+		return false
+	}
+	if lockedUnit, ok := r.replayUnits[normalized]; ok && lockedUnit != unit {
+		r.dropLocked(ctx, dropInstrumentConflict)
+		return false
+	}
+	if owner, ok := r.replayFamilies[family]; ok && owner != key {
+		r.dropLocked(ctx, dropInstrumentConflict)
+		return false
+	}
+	return true
 }
 
 // initReplayLocked lazily initializes replay maps under r.mu.
@@ -252,6 +298,12 @@ func (r *Recorder) initReplayLocked() {
 	}
 	if r.replayKinds == nil {
 		r.replayKinds = make(map[string]string)
+	}
+	if r.replayUnits == nil {
+		r.replayUnits = make(map[string]string)
+	}
+	if r.replayFamilies == nil {
+		r.replayFamilies = make(map[string]string)
 	}
 }
 

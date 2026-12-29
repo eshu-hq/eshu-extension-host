@@ -21,9 +21,12 @@ func collectPages(ctx context.Context, cfg Config, runner cutoverRunner, contrac
 }
 
 // aggregateTelemetry sums one page's telemetry delta into the running
-// aggregate: counters add by (name, unit, labels); histograms add by
-// (name, unit, labels, bounds) element-wise. Each page's delta is
-// validated independently first: an invalid page is dropped whole so
+// aggregate: counters add by (name, labels); histograms add by
+// (name, labels, bounds) element-wise. Series identity excludes unit
+// because collector.Telemetry.Validate enforces uniqueness on
+// (name, labels) alone: a later page naming the same series with a
+// different unit is dropped whole, never appended as a duplicate.
+// Each page's delta is validated independently first: an invalid page is dropped whole so
 // it can never poison valid pages. Additions are overflow-checked
 // before any mutation: a counter whose sum would become non-finite, or
 // a histogram whose bucket/count addition would overflow uint64 or
@@ -43,8 +46,12 @@ func aggregateTelemetry(agg, next *collector.Telemetry) *collector.Telemetry {
 	for _, c := range next.Counters {
 		merged := false
 		for i := range agg.Counters {
-			if !sameSeries(agg.Counters[i].Name, agg.Counters[i].Unit, agg.Counters[i].Labels, c.Name, c.Unit, c.Labels) {
+			if !sameSeries(agg.Counters[i].Name, agg.Counters[i].Labels, c.Name, c.Labels) {
 				continue
+			}
+			merged = true // Same (name, labels): handled even when dropped below.
+			if agg.Counters[i].Unit != c.Unit {
+				break
 			}
 			sum := agg.Counters[i].Value + c.Value
 			if math.IsNaN(sum) || math.IsInf(sum, 0) {
@@ -62,10 +69,13 @@ func aggregateTelemetry(agg, next *collector.Telemetry) *collector.Telemetry {
 	for _, h := range next.Histograms {
 		handled := false
 		for i := range agg.Histograms {
-			if !sameSeries(agg.Histograms[i].Name, agg.Histograms[i].Unit, agg.Histograms[i].Labels, h.Name, h.Unit, h.Labels) {
+			if !sameSeries(agg.Histograms[i].Name, agg.Histograms[i].Labels, h.Name, h.Labels) {
 				continue
 			}
 			handled = true
+			if agg.Histograms[i].Unit != h.Unit {
+				break
+			}
 			if !sameBounds(agg.Histograms[i].Bounds, h.Bounds) || len(agg.Histograms[i].BucketCounts) != len(h.BucketCounts) {
 				break
 			}
@@ -142,9 +152,12 @@ func cloneLabels(labels map[string]string) map[string]string {
 	return out
 }
 
-// sameSeries reports whether two deltas name the same series.
-func sameSeries(nameA, unitA string, labelsA map[string]string, nameB, unitB string, labelsB map[string]string) bool {
-	if nameA != nameB || unitA != unitB || len(labelsA) != len(labelsB) {
+// sameSeries reports whether two deltas name the same series, on
+// (name, labels) only — the identity collector.Telemetry.Validate
+// enforces. Unit is deliberately excluded; callers drop a same-series
+// delta whose unit differs from the aggregate's.
+func sameSeries(nameA string, labelsA map[string]string, nameB string, labelsB map[string]string) bool {
+	if nameA != nameB || len(labelsA) != len(labelsB) {
 		return false
 	}
 	for k, v := range labelsA {

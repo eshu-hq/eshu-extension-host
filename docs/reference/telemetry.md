@@ -38,7 +38,7 @@ also carries `service_name="extension-host"`,
 | `eshu_dp_component_extension_reported_warnings_total` | counter | `collector_kind`, `state` | Sum of status `warning_count` values |
 | `eshu_dp_component_extension_source_latency_seconds` | histogram | `collector_kind`, `state` | Status `source_latency_ms` in seconds; buckets `0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300` |
 | `eshu_dp_component_extension_retry_after_seconds` | gauge | `collector_kind` | Retry delay requested on the latest result for the kind, after the 1-hour cap; `0` when the latest result was not retryable (including `terminal`, even if a status carried `retry_after_seconds > 0`). This is the request, not the applied delay (the host applies exponential backoff or the larger request, and none once the attempt budget is spent) |
-| `eshu_dp_component_extension_telemetry_replay_drops_total` | counter | `reason` | Satellite telemetry replay series dropped by the host, by closed reason: `invalid_delta`, `reserved_name`, `invalid_label`, `invalid_value`, `kind_conflict`, `bounds_mismatch`, `instrument_cap`, `series_cap`, `observation_budget` |
+| `eshu_dp_component_extension_telemetry_replay_drops_total` | counter | `reason` | Satellite telemetry replay series dropped by the host, by closed reason: `invalid_delta`, `reserved_name`, `invalid_label`, `invalid_value`, `kind_conflict`, `instrument_conflict`, `bounds_mismatch`, `instrument_cap`, `series_cap`, `observation_budget` |
 
 Label vocabularies are closed and bounded (the
 `runtimecontract/telemetrycontract` contract; identical folding to
@@ -86,7 +86,12 @@ with the SDK validator, then replays it cumulatively onto its meter:
   vs histogram, regardless of unit) drops later deltas of the other
   kind, and a later delta whose histogram bounds differ from the
   first-registered bounds is likewise dropped rather than
-  mis-bucketed.
+  mis-bucketed. One canonical unit is locked per normalized name,
+  and the Prometheus-exported family name (unit suffix plus the
+  monotonic-counter `_total` rule) is locked to a single instrument,
+  so distinct instruments that translate to the same family — or
+  label keys that collapse to the same Prometheus label name — drop
+  instead of breaking every `/metrics` scrape.
 - Replay labels are filtered by class, beyond the SDK validator:
   identifier, PII, secret, and OTEL/exporter-reserved label keys
   (for example `scope_id`, `tenant_id`, `trace_id`, `service_name`,
@@ -109,9 +114,11 @@ with the SDK validator, then replays it cumulatively onto its meter:
   `eshu_dp_component_extension_telemetry_replay_drops_total{reason}`
   on `/metrics`. A malformed or invalid delta never fails the claim;
   it simply does not replay. Each paged result page's delta is
-  validated independently before aggregation, and aggregation drops
-  an increment that would overflow a `uint64` bucket/count (or a
-  finite float sum) instead of wrapping.
+  validated independently before aggregation, aggregation identifies
+  series by (name, labels) and drops a same-series increment whose
+  unit differs from the first page's, and it drops an increment that
+  would overflow a `uint64` bucket/count (or a finite float sum)
+  instead of wrapping.
 
 Replayed metric names keep the satellite's OTEL names; the
 Prometheus exporter renders `.` as `_` per OTEL convention.

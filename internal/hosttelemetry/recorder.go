@@ -72,6 +72,8 @@ type Recorder struct {
 	replayHistBounds map[string][]float64
 	replaySeries     map[string]struct{}
 	replayKinds      map[string]string
+	replayUnits      map[string]string
+	replayFamilies   map[string]string
 	replayDropped    int64
 	meter            metric.Meter
 }
@@ -90,6 +92,8 @@ func NewRecorder(meter metric.Meter) (*Recorder, error) {
 		replayHistBounds: make(map[string][]float64),
 		replaySeries:     make(map[string]struct{}),
 		replayKinds:      make(map[string]string),
+		replayUnits:      make(map[string]string),
+		replayFamilies:   make(map[string]string),
 	}
 	var err error
 	if r.results, err = meter.Int64Counter(

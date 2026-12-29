@@ -5,6 +5,7 @@ package hosttelemetry
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"sync"
 	"testing"
@@ -282,5 +283,93 @@ func TestRecorderTerminalRetryAfterRecordsZero(t *testing.T) {
 	}
 	if gauge.DataPoints[0].Value != 0 {
 		t.Fatalf("terminal retry_after = %v, want 0", gauge.DataPoints[0].Value)
+	}
+}
+
+func TestReplayConcurrentSeriesCapBoundary(t *testing.T) {
+	t.Parallel()
+	rec, _ := collectForTest(t)
+	ctx := context.Background()
+	const goroutines, perGoroutine = 8, 256 // 2048 distinct series > cap.
+	var wg sync.WaitGroup
+	for w := 0; w < goroutines; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < perGoroutine; i++ {
+				_ = rec.ReplayTelemetry(ctx, &collector.Telemetry{Counters: []collector.CounterDelta{{
+					Name:   "eshu_dp_cap_total",
+					Labels: map[string]string{"outcome": fmt.Sprintf("v%d_%d", w, i)},
+					Value:  1,
+				}}})
+			}
+		}(w)
+	}
+	wg.Wait()
+	if got := replaySeriesLen(rec); got != MaxReplaySeries {
+		t.Fatalf("replaySeriesLen = %d, want exactly MaxReplaySeries (%d)", got, MaxReplaySeries)
+	}
+}
+
+func TestPrometheusFamilyNameTranslation(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, unit string
+		monotonic  bool
+		want       string
+	}{
+		{"eshu_dp_foo", "", true, "eshu_dp_foo_total"},
+		{"eshu_dp_foo", "1", true, "eshu_dp_foo_total"},
+		{"eshu_dp_foo_total", "", true, "eshu_dp_foo_total"},
+		{"eshu_dp_foo", "s", true, "eshu_dp_foo_seconds_total"},
+		{"eshu_dp_foo_seconds", "", true, "eshu_dp_foo_seconds_total"},
+		{"eshu_dp_foo", "By", false, "eshu_dp_foo_bytes"},
+		{"eshu_dp_foo", "By/s", false, "eshu_dp_foo_bytes_per_second"},
+		{"eshu_dp_foo", "1", false, "eshu_dp_foo"},
+		{"eshu.dp.foo", "ms", false, "eshu_dp_foo_milliseconds"},
+		{"eshu_dp_foo", "{items}", true, "eshu_dp_foo_total"},
+		{"eshu_dp_foo", "items/s", false, "eshu_dp_foo_items_per_second"},
+		{"9foo", "", false, "_9foo"},
+	}
+	for _, tc := range cases {
+		if got := prometheusFamilyName(tc.name, tc.unit, tc.monotonic); got != tc.want {
+			t.Errorf("prometheusFamilyName(%q,%q,%v) = %q, want %q", tc.name, tc.unit, tc.monotonic, got, tc.want)
+		}
+	}
+	if got := normalizeLabelKey("a.b-c"); got != "a_b_c" {
+		t.Errorf("normalizeLabelKey(a.b-c) = %q, want a_b_c", got)
+	}
+	if got := normalizeLabelKey("9lives"); got != "key_9lives" {
+		t.Errorf("normalizeLabelKey(9lives) = %q, want key_9lives", got)
+	}
+	if _, ok := normalizeLabels(map[string]string{"a.b": "x", "a_b": "y"}); ok {
+		t.Error("normalizeLabels accepted a.b/a_b collision")
+	}
+	if _, ok := normalizeLabels(map[string]string{".": "x"}); ok {
+		t.Error("normalizeLabels accepted underscores-only key")
+	}
+	out, ok := normalizeLabels(map[string]string{"a.b": "x"})
+	if !ok || out["a_b"] != "x" {
+		t.Errorf("normalizeLabels(a.b) = %v,%v, want a_b=x", out, ok)
+	}
+}
+
+func TestReplayInstrumentConflictDrops(t *testing.T) {
+	t.Parallel()
+	rec, collect := collectForTest(t)
+	ctx := context.Background()
+	first := &collector.Telemetry{Counters: []collector.CounterDelta{{Name: "eshu_dp_fam", Value: 1}}}
+	second := &collector.Telemetry{Counters: []collector.CounterDelta{{Name: "eshu_dp_fam_total", Value: 1}}}
+	third := &collector.Telemetry{Counters: []collector.CounterDelta{{Name: "eshu_dp_fam", Unit: "s", Value: 1}}}
+	for _, d := range []*collector.Telemetry{first, second, third} {
+		if err := rec.ReplayTelemetry(ctx, d); err != nil {
+			t.Fatalf("ReplayTelemetry: %v", err)
+		}
+	}
+	if got := replaySeriesLen(rec); got != 1 {
+		t.Fatalf("series len = %d, want 1 admitted", got)
+	}
+	if got := dropReasonTotal(t, collect(), "instrument_conflict"); got != 2 {
+		t.Fatalf("instrument_conflict drops = %d, want 2", got)
 	}
 }

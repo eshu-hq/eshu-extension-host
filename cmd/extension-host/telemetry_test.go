@@ -121,6 +121,62 @@ func TestForgedReplayCannotBreakMetricsScrape(t *testing.T) {
 	}
 }
 
+// TestReplayPrometheusCollisionsKeepScrapeOK proves distinct OTEL
+// instruments/series that otlptranslator would collapse onto one
+// Prometheus family or label name can never poison GET /metrics.
+func TestReplayPrometheusCollisionsKeepScrapeOK(t *testing.T) {
+	hist := func(name, unit string) collector.HistogramDelta {
+		return collector.HistogramDelta{Name: name, Unit: unit, Bounds: []float64{1}, BucketCounts: []uint64{1, 0}, Count: 1, Sum: 1}
+	}
+	cases := map[string][]*collector.Telemetry{
+		"counter_unit_empty_vs_one": {
+			{Counters: []collector.CounterDelta{{Name: "eshu_dp_collide_a", Value: 1}}},
+			{Counters: []collector.CounterDelta{{Name: "eshu_dp_collide_a", Unit: "1", Value: 2}}},
+		},
+		"histogram_unit_empty_vs_one": {
+			{Histograms: []collector.HistogramDelta{hist("eshu_dp_collide_b", "")}},
+			{Histograms: []collector.HistogramDelta{hist("eshu_dp_collide_b", "1")}},
+		},
+		"counter_vs_counter_total": {{Counters: []collector.CounterDelta{
+			{Name: "eshu_dp_collide_c", Value: 1},
+			{Name: "eshu_dp_collide_c_total", Value: 2},
+		}}},
+		"counter_vs_histogram_total": {{
+			Counters:   []collector.CounterDelta{{Name: "eshu_dp_collide_d", Value: 1}},
+			Histograms: []collector.HistogramDelta{hist("eshu_dp_collide_d_total", "")},
+		}},
+		"counter_seconds_suffix_vs_unit_s": {{Counters: []collector.CounterDelta{
+			{Name: "eshu_dp_collide_e_seconds", Value: 1},
+			{Name: "eshu_dp_collide_e", Unit: "s", Value: 2},
+		}}},
+		"label_dot_vs_underscore": {{Counters: []collector.CounterDelta{
+			{Name: "eshu_dp_collide_f", Labels: map[string]string{"a.b": "x", "a_b": "y"}, Value: 1},
+		}}},
+	}
+	for name, deltas := range cases {
+		t.Run(name, func(t *testing.T) {
+			telem, err := bootstrapTelemetry(context.Background(), io.Discard, "test-version", false, time.Now())
+			if err != nil {
+				t.Fatalf("bootstrapTelemetry: %v", err)
+			}
+			defer telem.shutdown(context.Background())
+			for _, delta := range deltas {
+				if err := telem.recorder.ReplayTelemetry(context.Background(), delta); err != nil {
+					t.Fatalf("ReplayTelemetry: %v", err)
+				}
+			}
+			rec := httptest.NewRecorder()
+			telem.metricsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("/metrics = %d, want 200\n%s", rec.Code, rec.Body.String())
+			}
+			if telem.recorder.DroppedReplaySeries() < 1 {
+				t.Errorf("dropped = %d, want >=1 conflicting series dropped", telem.recorder.DroppedReplaySeries())
+			}
+		})
+	}
+}
+
 func TestHostTelemetryNilSafe(t *testing.T) {
 	t.Parallel()
 	var telem *hostTelemetry

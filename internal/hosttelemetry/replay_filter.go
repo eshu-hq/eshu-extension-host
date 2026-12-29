@@ -25,7 +25,6 @@ func normalizeReplayName(name string) string {
 // in normalized (underscore) form.
 var reservedReplayPrefixes = []string{
 	"eshu_dp_component_extension_",
-	"extension_host_",
 	"extension_host",
 	"go_",
 	"process_",
@@ -100,8 +99,7 @@ func replayLabelKeyRejected(key string) bool {
 	if _, blocked := blockedLabelKeys[normalized]; blocked {
 		return true
 	}
-	if strings.HasPrefix(normalized, "otel_") || strings.HasPrefix(normalized, "otel_scope_") ||
-		strings.HasPrefix(normalized, "service_") {
+	if strings.HasPrefix(normalized, "otel_") || strings.HasPrefix(normalized, "service_") {
 		return true
 	}
 	for _, suffix := range blockedLabelKeySuffixes {
