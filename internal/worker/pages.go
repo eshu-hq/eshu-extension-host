@@ -145,10 +145,11 @@ func (e *collectorRunError) Unwrap() error { return e.err }
 // loop validates and assembles: its state, its raw fact and status
 // elements, and its rendered protocol version.
 type pagedResult struct {
-	state    string
-	facts    []json.RawMessage
-	statuses []json.RawMessage
-	protocol string
+	state     string
+	facts     []json.RawMessage
+	statuses  []json.RawMessage
+	protocol  string
+	hasCursor bool
 }
 
 // parsePagedResult decodes the routing subset of one collector answer.
@@ -181,6 +182,9 @@ func parsePagedResult(raw []byte) (pagedResult, error) {
 			return pagedResult{}, errors.New("worker: paged result statuses is not an array")
 		}
 	}
+	if cursor, ok := envelope["cursor"]; ok && strings.TrimSpace(string(cursor)) != "null" {
+		parsed.hasCursor = true
+	}
 	return parsed, nil
 }
 
@@ -205,6 +209,9 @@ func checkPageFraming(parsed pagedResult, envelope resultPage, index int, wantPr
 	if envelope.More {
 		if strings.TrimSpace(envelope.Cursor) == "" {
 			return errors.New("worker: paged result continuation is missing its cursor")
+		}
+		if parsed.hasCursor {
+			return errors.New("worker: paged result must not carry a cursor on an intermediate page")
 		}
 		if parsed.state != completeResultState && parsed.state != "partial" {
 			return fmt.Errorf("worker: paged result must not request continuation (state %s)",

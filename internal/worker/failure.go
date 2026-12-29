@@ -290,7 +290,9 @@ func failClaim(ctx context.Context, cfg Config, plane cutovercontract.ClaimPlane
 	detail := failure.detail
 	terminal := failure.terminal ||
 		errors.Is(failure.cause, cutovercontract.ErrGrantDenied) ||
-		errors.Is(failure.cause, cutovercontract.ErrTerminalCarrier)
+		errors.Is(failure.cause, cutovercontract.ErrTerminalCarrier) ||
+		errors.Is(failure.cause, cutovercontract.ErrAuthDenied) ||
+		errors.Is(failure.cause, cutovercontract.ErrSlotScopeTransport)
 	if !terminal && lease.Attempt >= cfg.maxAttempts() {
 		terminal = true
 		detail.Class = failureClassAttemptBudgetExhausted

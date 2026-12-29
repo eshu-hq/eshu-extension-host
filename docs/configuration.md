@@ -93,6 +93,10 @@ mode (`"mode":"dark"`).
 | `ESHU_COMPONENT_COLLECTOR_CLAIM_MAX_ATTEMPTS` | No, default `10` | Attempt budget: a retryable failure at this attempt goes terminal instead of requeueing |
 | `ESHU_EXTENSIONHOST_SDK_PROTOCOL` | No, default `collector-sdk/v1alpha1` | Child wire version (`v1alpha1`–`v1alpha4`); `v1alpha2`+ runs the paged continuation loop; the component manifest backs up a blank knob |
 | `ESHU_EXTENSIONHOST_MAX_RESULT_PAGES` | No, default `64` | Page bound for one paged claim; breaching it fails the claim terminal |
+| `ESHU_EXTENSIONHOST_ACTIVATIONS_PATH` | No | Optional JSON array file of multi-activation worker entries; when unset, single-activation environment mode runs unchanged |
+| `ESHU_GITHUB_APP_ID` | No (all-or-nothing with private key & installations) | GitHub App ID used to sign RS256 JWTs for host-minted installation tokens |
+| `ESHU_GITHUB_APP_PRIVATE_KEY` | No (all-or-nothing with app id & installations) | RSA PKCS#1 or PKCS#8 PEM private key (multiline or single-line); always scrubbed from child process environments |
+| `ESHU_GITHUB_APP_INSTALLATIONS` | No (all-or-nothing with app id & private key) | JSON object mapping scope IDs or `github-owner:<host>/<owner>` keys to positive integer installation IDs |
 
 Notes on specific variables:
 
@@ -135,3 +139,24 @@ Notes on specific variables:
 - **Safe startup errors:** Startup errors name the missing or invalid
   variable, never its value or file contents, so credentials and
   settings do not leak into logs.
+- **Multi-activation mode (`ESHU_EXTENSIONHOST_ACTIVATIONS_PATH`):**
+  When set, the file must hold a non-empty JSON array of activation
+  objects (`instance_id`, `producer_id`, `producer_version`,
+  `scope_kind`, `scopes`, `config_handle`, `collector_path`,
+  `component_home`, `config_path`, `extension_config`, `sdk_protocol`,
+  `max_result_pages`, `poll_interval`, `lease_ttl`, `max_attempts`).
+  Startup fails closed on an empty list, duplicate `instance_id`,
+  missing required fields, or unexecutable collector path before opening
+  the admin listener, then runs one `worker.Loop` goroutine per
+  activation concurrently under the shared context.
+- **Host-minted GitHub App tokens (`ESHU_GITHUB_APP_*`):** Opt-in
+  all-or-nothing; leaving all three variables unset disables the minter,
+  while partial or malformed configuration fails startup closed naming
+  only the variable. Tokens are cached in memory until 5 minutes before
+  expiry and injected per claim into `config["host_github_app_token"]`
+  (`{"token","scope_id"}`) only for targets with
+  `auth_mode: "host_minted"` or derived Go reachability targets. Static
+  config defining `host_github_app_token` is rejected at startup when
+  the minter is active, unmapped scopes fail closed (`auth_denied`), and
+  all three `ESHU_GITHUB_APP_*` variables are unconditionally scrubbed
+  from child collector environments.

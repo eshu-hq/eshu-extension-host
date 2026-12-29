@@ -24,11 +24,13 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/eshu-hq/eshu-extension-host/internal/adapter"
 	"github.com/eshu-hq/eshu-extension-host/internal/claimplane"
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
+	"github.com/eshu-hq/eshu-extension-host/internal/githubapp"
 	"github.com/eshu-hq/eshu-extension-host/internal/registry"
 	"github.com/eshu-hq/eshu-extension-host/internal/worker"
 )
@@ -192,6 +194,27 @@ type commitRoutedPlane struct {
 // The routed plane still speaks the whole seam.
 var _ cutovercontract.ClaimPlane = commitRoutedPlane{}
 
+// readCommitRoutedPlane preserves cutovercontract.RunStatusReader alongside
+// commitRoutedPlane so dry-run and production wiring keep workflow.v1 run
+// metadata reads available to the worker loop.
+type readCommitRoutedPlane struct {
+	commitRoutedPlane
+	cutovercontract.RunStatusReader
+}
+
+var (
+	_ cutovercontract.ClaimPlane      = readCommitRoutedPlane{}
+	_ cutovercontract.RunStatusReader = readCommitRoutedPlane{}
+)
+
+func routePlane(plane cutovercontract.ClaimPlane, committer Committer) cutovercontract.ClaimPlane {
+	base := commitRoutedPlane{ClaimPlane: plane, committer: committer}
+	if reader, ok := plane.(cutovercontract.RunStatusReader); ok {
+		return readCommitRoutedPlane{commitRoutedPlane: base, RunStatusReader: reader}
+	}
+	return base
+}
+
 func (p commitRoutedPlane) CommitClaimFacts(ctx context.Context, lease cutovercontract.Lease, resultJSON []byte) error {
 	return p.committer.CommitClaimFacts(ctx, lease, resultJSON)
 }
@@ -257,39 +280,85 @@ func (s *compareSink) FailTerminal(ctx context.Context, lease cutovercontract.Le
 	return s.downstream.FailTerminal(ctx, lease, detail)
 }
 
-// runEnabled builds the enabled flow and runs it until ctx ends. Any
-// construction error fails closed before the admin listener opens: the
-// binary never half-serves. Cancellation is a clean stop: the admin
-// server drains, the worker loop abandons its hold to plane-side expiry,
-// and the exit is 0.
-func runEnabled(ctx context.Context, cfg serverConfig, logger *slog.Logger, stderr io.Writer) int {
-	wcfg, err := worker.ConfigFromEnv(os.Getenv)
+// buildSingleActivation preserves the single-activation environment flow
+// byte-for-byte when ESHU_EXTENSIONHOST_ACTIVATIONS_PATH is unset, while
+// wiring the optional host GitHub App token minter and unconditional child
+// credential env scrubbing.
+func buildSingleActivation(
+	getenv func(string) string,
+	tokenProvider worker.TokenProvider,
+	dryRun bool,
+	logger *slog.Logger,
+	stderr io.Writer,
+) (preparedActivation, error) {
+	wcfg, err := worker.ConfigFromEnv(getenv)
 	if err != nil {
-		logger.Error("cutover config invalid, failing closed",
-			"event_name", "runtime.startup.failed", "error", err)
-		return 1
+		return preparedActivation{}, err
 	}
 	// Claim outcome lines carry the failure cause the plane rows omit;
 	// without the host logger the next door refusal stays blind.
 	wcfg.Logger = logger
+	wcfg.TokenProvider = tokenProvider
+	if err := worker.ValidateReservedConfig(wcfg); err != nil {
+		return preparedActivation{}, err
+	}
 	plane, err := newClaimPlaneClient(wcfg)
 	if err != nil {
-		logger.Error("claim-plane client invalid, failing closed",
-			"event_name", "runtime.startup.failed", "error", err)
-		return 1
+		return preparedActivation{}, err
 	}
-	collectorPath, err := resolveCollectorPath(os.Getenv)
+	collectorPath, err := resolveCollectorPath(getenv)
 	if err != nil {
-		logger.Error("collector path invalid, failing closed",
-			"event_name", "runtime.startup.failed", "error", err)
-		return 1
+		return preparedActivation{}, err
 	}
-	runner := adapter.ProcessRunner{Path: collectorPath, StderrLimit: adapter.DefaultStderrLimit}
+	runner := adapter.ProcessRunner{
+		Path:        collectorPath,
+		StderrLimit: adapter.DefaultStderrLimit,
+		ScrubEnv:    githubapp.ScrubEnvVars(),
+	}
 	var committer Committer = plane
-	if cfg.dryRun {
+	if dryRun {
 		committer = newCompareSink(plane, stderr)
 	}
-	routed := commitRoutedPlane{ClaimPlane: plane, committer: committer}
+	return preparedActivation{
+		wcfg:   wcfg,
+		runner: runner,
+		plane:  routePlane(plane, committer),
+	}, nil
+}
+
+// runEnabled builds the enabled flow and runs one worker loop per activation
+// concurrently until ctx ends or a loop fails. Any construction error fails
+// closed before the admin listener opens: the binary never half-serves.
+// Cancellation is a clean stop: the admin server drains, every worker loop
+// abandons its hold to plane-side expiry, and the exit is 0.
+func runEnabled(ctx context.Context, cfg serverConfig, logger *slog.Logger, stderr io.Writer) int {
+	var tokenProvider worker.TokenProvider
+	minter, err := githubapp.FromEnv(os.Getenv)
+	if err != nil {
+		logger.Error("github app token minter config invalid, failing closed",
+			"event_name", "runtime.startup.failed", "error", err)
+		return 1
+	}
+	if minter != nil {
+		tokenProvider = minter
+	}
+	var activations []preparedActivation
+	if strings.TrimSpace(os.Getenv(envActivationsPath)) != "" {
+		activations, err = buildMultiActivations(os.Getenv, tokenProvider, cfg.dryRun, logger, stderr)
+		if err != nil {
+			logger.Error("multi-activation config invalid, failing closed",
+				"event_name", "runtime.startup.failed", "error", err)
+			return 1
+		}
+	} else {
+		single, singleErr := buildSingleActivation(os.Getenv, tokenProvider, cfg.dryRun, logger, stderr)
+		if singleErr != nil {
+			logger.Error("cutover config invalid, failing closed",
+				"event_name", "runtime.startup.failed", "error", singleErr)
+			return 1
+		}
+		activations = []preparedActivation{single}
+	}
 	ln, err := net.Listen("tcp", cfg.adminListen)
 	if err != nil {
 		logger.Error("admin listen failed, failing closed",
@@ -299,16 +368,35 @@ func runEnabled(ctx context.Context, cfg serverConfig, logger *slog.Logger, stde
 	logger.Info("extension-host cutover enabled: claiming work until signal",
 		"event_name", "runtime.startup.ready",
 		"mode", "enabled", "claims_enabled", true, "dry_run", cfg.dryRun,
+		"activations", len(activations),
 		"addr", ln.Addr().String(), "version", version)
-	loopDone := make(chan error, 1)
-	go func() { loopDone <- worker.Loop(ctx, wcfg, runner, routed) }()
-	if err := serve(ctx, ln, version, time.Now(), true); err != nil {
-		logger.Error("admin server failed", "event_name", "runtime.serve.failed", "error", err)
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+	errCh := make(chan error, len(activations))
+	var wg sync.WaitGroup
+	for _, act := range activations {
+		wg.Add(1)
+		go func(a preparedActivation) {
+			defer wg.Done()
+			if loopErr := worker.Loop(runCtx, a.wcfg, a.runner, a.plane); loopErr != nil {
+				errCh <- loopErr
+				runCancel()
+			}
+		}(act)
+	}
+	serveErr := serve(runCtx, ln, version, time.Now(), true)
+	runCancel()
+	wg.Wait()
+	close(errCh)
+	if serveErr != nil {
+		logger.Error("admin server failed", "event_name", "runtime.serve.failed", "error", serveErr)
 		return 1
 	}
-	if err := <-loopDone; err != nil {
-		logger.Error("worker loop failed", "event_name", "runtime.serve.failed", "error", err)
-		return 1
+	for loopErr := range errCh {
+		if loopErr != nil {
+			logger.Error("worker loop failed", "event_name", "runtime.serve.failed", "error", loopErr)
+			return 1
+		}
 	}
 	return 0
 }

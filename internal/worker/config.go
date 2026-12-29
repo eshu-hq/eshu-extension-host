@@ -4,6 +4,7 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -16,6 +17,16 @@ import (
 
 	"github.com/eshu-hq/eshu-extension-host/internal/registry"
 )
+
+// TokenProvider mints one host-side GitHub App installation token for a
+// claimed work item. scopeID is the claimed scope; installationKey is an
+// optional host-resolved owner key (such as "github-owner:<host>/<owner>"
+// for derived Go reachability targets) used when scopeID itself is not
+// mapped. Implementations must never include keys, JWTs, or tokens in
+// returned errors.
+type TokenProvider interface {
+	MintToken(ctx context.Context, scopeID, installationKey string) (string, error)
+}
 
 // Environment knobs mirror the in-tree worker names
 // (eshu go/cmd/collector-component-extension/config.go and
@@ -145,6 +156,11 @@ type Config struct {
 	// doc: set by the host process or tests, never from the
 	// environment.
 	Clock func() time.Time
+	// TokenProvider optionally mints host-side GitHub App installation
+	// tokens per claim for opted-in targets (auth_mode: "host_minted")
+	// and derived Go reachability targets. Set by the host process from
+	// ESHU_GITHUB_APP_* credentials, never exposed in child env.
+	TokenProvider TokenProvider
 }
 
 // maxAttempts resolves the effective attempt budget.
