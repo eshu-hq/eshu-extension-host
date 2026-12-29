@@ -214,9 +214,12 @@ func TestListRunsRoundTripAndErrors(t *testing.T) {
 		t.Fatalf("page = %+v", page)
 	}
 
-	// Negative limit and canceled ctx fail closed locally.
+	// Out-of-range limits and canceled ctx fail closed locally.
 	if _, err := c.ListRuns(context.Background(), cutovercontract.ListRunsRequest{Limit: -1}); err == nil {
 		t.Fatal("negative limit = nil error, want refusal")
+	}
+	if _, err := c.ListRuns(context.Background(), cutovercontract.ListRunsRequest{Limit: 1001}); err == nil {
+		t.Fatal("limit > 1000 = nil error, want refusal")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

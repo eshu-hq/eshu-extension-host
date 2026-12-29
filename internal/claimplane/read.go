@@ -131,8 +131,8 @@ func (c *Client) ListRuns(ctx context.Context, req cutovercontract.ListRunsReque
 	if err := ctx.Err(); err != nil {
 		return cutovercontract.ListRunsPage{}, fmt.Errorf("claimplane %s: %w", op, err)
 	}
-	if req.Limit < 0 {
-		return cutovercontract.ListRunsPage{}, errors.New("claimplane ListRuns: limit must not be negative")
+	if req.Limit < 0 || req.Limit > 1000 {
+		return cutovercontract.ListRunsPage{}, errors.New("claimplane ListRuns: limit must be between 0 and 1000")
 	}
 	status, envelope, body, err := c.roundTrip(ctx, op, pathListRuns, req)
 	if err != nil {
