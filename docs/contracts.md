@@ -24,11 +24,15 @@ text versions.
    the child's stdin.
 3. Heartbeat the lease while the child runs. The heartbeat interval is
    one third of the configured lease TTL.
-4. Read stdout with a 4 MiB cap. The output must be exactly one JSON
-   value. Trailing data or output over 4 MiB fails the claim. Child
-   stderr is captured in a bounded 16 KiB tail ring: on failure the
-   error carries redacted diagnostics (byte counts, the last redacted
-   line, validated numeric figures), never raw child bytes.
+4. Read stdout with a default 4 MiB cap unless
+   `ESHU_EXTENSIONHOST_STDOUT_LIMIT_BYTES` (single-activation mode) or
+   `stdout_limit_bytes` (multi-activation entry) raises it. The output
+   must be exactly one JSON value. Trailing data or output over the
+   configured cap fails the claim; downstream `CommitClaimFacts` still
+   enforces its own ~4 MiB body cap. Child stderr is captured in a
+   bounded 16 KiB tail ring: on failure the error carries redacted
+   diagnostics (byte counts, the last redacted line, validated numeric
+   figures), never raw child bytes.
 5. Handle the outcome:
    - When the result state is complete, commit the result bytes
      unchanged, then complete the claim.
@@ -54,8 +58,37 @@ text versions.
      SHA-256 hash and commits nothing.
 
 Data in is claims from the claim plane. Data out is the collector's
-result bytes committed unchanged, plus structured JSON log lines on
-stderr. The host never edits a collector result.
+result bytes committed unchanged (including any top-level `cursor`
+object on single-call results or on the final page of paged results,
+passed through without persisting cursor state in the host), plus
+structured JSON log lines on stderr. The host never edits a collector
+result.
+
+## Workflow.v1 read plane and claim enrichment
+
+In addition to the claim and commit routes, `internal/claimplane.Client`
+implements the `workflow.v1` read operations (`POST` with
+`Workflow-Protocol-Version: 1`, bounded responses, mapping HTTP 404 or
+code `not_found` to `cutovercontract.ErrRunNotFound`):
+
+- `POST /workflow.v1/GetRunStatus` (`RunStatusReader`)
+- `POST /workflow.v1/ListRuns`
+- `POST /workflow.v1/ListCollectorInstances`
+
+When a `ClaimPlane` satisfies the optional `cutovercontract.RunStatusReader`
+seam, the worker resolves per-claim `requested_scope_set` metadata on
+demand before launching the child:
+
+- **Derived Go reachability scopes** (`go-reachability://repository:r_<hex>`):
+  injects `config["host_derived_target"]` (`scope_id`, `repository_id`,
+  `source_commit_sha`, `clone_url`) and resolves the
+  `github-owner:<host>/<owner>` key for host-minted GitHub App tokens.
+- **Sharded vulnerability slot scopes** (`vuln-intel://osv/.../_slot/...`
+  and `vuln-intel://first_epss/_slot/...`): injects `claim.scope_queries`
+  or `claim.scope_cve_ids` from the matching `requested_scope_set` entry.
+- Missing runs or invalid entries fail the claim terminal before child
+  launch; transient read-plane faults fail retryable. Ordinary scopes
+  skip read calls and stay byte-identical.
 
 ## Protocol boundary: `v1alpha1` through `v1alpha4`
 

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -39,6 +40,10 @@ type ProcessRunner struct {
 	// <= 0 selects DefaultStderrLimit. The capture is a bounded tail
 	// ring, so a chatty child cannot grow host memory without bound.
 	StderrLimit int64
+	// ScrubEnv names inherited environment variables to withhold from
+	// the collector child process (for example host GitHub App private
+	// key credentials). Names match exactly; blank entries are ignored.
+	ScrubEnv []string
 }
 
 // RunCollector writes contractJSON to the child stdin, reads bounded
@@ -59,6 +64,9 @@ func (r ProcessRunner) RunCollector(ctx context.Context, contractJSON []byte) ([
 	// network input; per-claim data is passed strictly on stdin with no
 	// shell interpolation.
 	cmd := exec.CommandContext(ctx, r.Path, r.Args...)
+	if len(r.ScrubEnv) > 0 {
+		cmd.Env = scrubbedEnviron(os.Environ(), r.ScrubEnv)
+	}
 	cmd.Stdin = bytes.NewReader(contractJSON)
 	stderr := newRingBuffer(r.effectiveStderrLimit())
 	cmd.Stderr = stderr
@@ -97,6 +105,30 @@ func (r ProcessRunner) effectiveStderrLimit() int64 {
 		return DefaultStderrLimit
 	}
 	return r.StderrLimit
+}
+
+// scrubbedEnviron returns environ with every exactly named variable removed.
+// Prefix lookalikes are preserved; blank entries in scrub are ignored.
+func scrubbedEnviron(environ, scrub []string) []string {
+	drop := make(map[string]struct{}, len(scrub))
+	for _, name := range scrub {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			drop[trimmed] = struct{}{}
+		}
+	}
+	if len(drop) == 0 {
+		return environ
+	}
+	kept := make([]string, 0, len(environ))
+	for _, entry := range environ {
+		if name, _, _ := strings.Cut(entry, "="); name != "" {
+			if _, remove := drop[name]; remove {
+				continue
+			}
+		}
+		kept = append(kept, entry)
+	}
+	return kept
 }
 
 // strictDecode validates exactly one JSON value and returns the raw bytes.

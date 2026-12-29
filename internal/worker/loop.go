@@ -48,18 +48,20 @@ type childRequest struct {
 // attempt >= 1, a non-zero deadline, and a config handle on the echo,
 // and the child artifact echoes this claim verbatim onto its result.
 type childClaim struct {
-	ComponentID   string     `json:"component_id"`
-	InstanceID    string     `json:"instance_id"`
-	CollectorKind string     `json:"collector_kind"`
-	SourceSystem  string     `json:"source_system"`
-	Scope         childScope `json:"scope"`
-	SourceRunID   string     `json:"source_run_id"`
-	GenerationID  string     `json:"generation_id"`
-	WorkItemID    string     `json:"work_item_id"`
-	FencingToken  string     `json:"fencing_token"`
-	Attempt       int        `json:"attempt"`
-	Deadline      time.Time  `json:"deadline"`
-	ConfigHandle  string     `json:"config_handle"`
+	ComponentID   string            `json:"component_id"`
+	InstanceID    string            `json:"instance_id"`
+	CollectorKind string            `json:"collector_kind"`
+	SourceSystem  string            `json:"source_system"`
+	Scope         childScope        `json:"scope"`
+	SourceRunID   string            `json:"source_run_id"`
+	GenerationID  string            `json:"generation_id"`
+	WorkItemID    string            `json:"work_item_id"`
+	FencingToken  string            `json:"fencing_token"`
+	Attempt       int               `json:"attempt"`
+	Deadline      time.Time         `json:"deadline"`
+	ConfigHandle  string            `json:"config_handle"`
+	ScopeQueries  []childScopeQuery `json:"scope_queries,omitempty"`
+	ScopeCVEIDs   []string          `json:"scope_cve_ids,omitempty"`
 }
 
 // childScope names the claimed scope.
@@ -143,6 +145,9 @@ func Loop(ctx context.Context, cfg Config, runner cutovercontract.Runner, plane 
 	}
 	if cfg.HeartbeatInterval <= 0 {
 		return errors.New("worker: heartbeat interval must be positive")
+	}
+	if err := ValidateReservedConfig(cfg); err != nil {
+		return err
 	}
 	for {
 		if ctx.Err() != nil {
@@ -248,7 +253,16 @@ const maxLoggedResultState = 64
 func serveOne(ctx context.Context, cfg Config, runner cutovercontract.Runner, plane cutovercontract.ClaimPlane, lease cutovercontract.Lease) {
 	done := make(chan struct{})
 	go heartbeatLoop(ctx, plane, lease, cfg.HeartbeatInterval, done)
-	contract := contractFor(cfg, lease)
+	enriched, enrichFail := enrichClaim(ctx, cfg, plane, lease)
+	if enrichFail != nil {
+		close(done)
+		if ctx.Err() != nil {
+			return
+		}
+		failClaim(ctx, cfg, plane, lease, *enrichFail)
+		return
+	}
+	contract := contractForEnriched(cfg, lease, enriched)
 	result, runErr := runner.RunCollector(ctx, contract)
 	if runErr != nil {
 		close(done)
@@ -335,6 +349,10 @@ func heartbeatLoop(ctx context.Context, plane cutovercontract.ClaimPlane, lease 
 // so encoding cannot fail; a failure would be a coding error and fails
 // closed with an empty object the adapter strict-decode rejects.
 func contractFor(cfg Config, lease cutovercontract.Lease) []byte {
+	return contractForEnriched(cfg, lease, claimEnrichment{config: cloneExtensionConfig(cfg.ExtensionConfig)})
+}
+
+func contractForEnriched(cfg Config, lease cutovercontract.Lease, enriched claimEnrichment) []byte {
 	raw, err := json.Marshal(childRequest{
 		ProtocolVersion: cfg.protocolVersion(),
 		Claim: childClaim{
@@ -350,12 +368,14 @@ func contractFor(cfg Config, lease cutovercontract.Lease) []byte {
 			Attempt:       lease.Attempt,
 			Deadline:      lease.Deadline,
 			ConfigHandle:  cfg.ConfigHandle,
+			ScopeQueries:  enriched.scopeQueries,
+			ScopeCVEIDs:   enriched.scopeCVEIDs,
 		},
 		Contract: childContract{
 			ProtocolVersion: cfg.protocolVersion(),
 			Facts:           []any{},
 		},
-		Config: cloneExtensionConfig(cfg.ExtensionConfig),
+		Config: enriched.config,
 	})
 	if err != nil {
 		return []byte(`{}`)

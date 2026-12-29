@@ -34,6 +34,17 @@ var ErrTruncated = errors.New("cutovercontract: adapter output truncated")
 // ErrGrantDenied reports a refused producer grant at admission.
 var ErrGrantDenied = errors.New("cutovercontract: grant denied")
 
+// ErrAuthDenied reports a terminal host-side authentication or installation
+// authorization refusal (such as an unmapped GitHub App scope or a 401/403/404
+// from the token exchange endpoint). The worker fails the claim terminal
+// without launching the collector child.
+var ErrAuthDenied = errors.New("cutovercontract: auth denied")
+
+// ErrSlotScopeTransport reports a non-retryable failure resolving a sharded
+// slot-scope or derived-target transport payload (missing run, missing or
+// ambiguous requested_scope_set entry, or malformed target metadata).
+var ErrSlotScopeTransport = errors.New("cutovercontract: slot scope transport failed")
+
 // ErrTerminalCarrier reports a result carrier the plane terminally
 // refuses: the core identity gate rejects every non-complete result
 // state with code invalid (e.g. a terminal-state result that is not
@@ -67,6 +78,7 @@ type Runner interface {
 type Lease struct {
 	ClaimID            string
 	LeaseID            string
+	RunID              string
 	FencingToken       int64
 	ScopeID            string
 	SourceRunID        string

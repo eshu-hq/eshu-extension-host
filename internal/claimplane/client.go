@@ -201,6 +201,7 @@ type claimGrant struct {
 // end from the requested TTL instead.
 type claimWorkItem struct {
 	WorkItemID         string    `json:"work_item_id"`
+	RunID              string    `json:"run_id,omitempty"`
 	ScopeID            string    `json:"scope_id"`
 	SourceRunID        string    `json:"source_run_id"`
 	GenerationID       string    `json:"generation_id"`
@@ -340,6 +341,7 @@ func (c *Client) ClaimNext(ctx context.Context, req cutovercontract.ClaimRequest
 	return cutovercontract.Lease{
 		ClaimID:            resp.Grant.Claim.ClaimID,
 		LeaseID:            item.WorkItemID,
+		RunID:              item.RunID,
 		FencingToken:       resp.Grant.Claim.FencingToken,
 		ScopeID:            item.ScopeID,
 		SourceRunID:        item.SourceRunID,
