@@ -21,8 +21,8 @@
 # --platform; a plain `docker build` defaults it to the daemon arch, and
 # the :-amd64 fallback keeps pre-BuildKit builders on the fleet arch).
 # A hardcoded GOARCH=amd64 baked an amd64 binary into the arm64 image of
-# a multi-arch push (the mirror of the eshu-hq/eshu#8852 "exec format
-# error" class, caught by review before the first tag release).
+# a multi-arch push (preventing the "exec format error" class of cross-arch
+# image mismatch caught before the first tag release).
 FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS build
 # VERSION is the release tag (release.yml sets it; local builds report dev).
 # The stamp path is exercised by the `image` lane in ci.yml, which builds

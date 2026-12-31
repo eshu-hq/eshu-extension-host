@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 eshu-hq
 
-// Dark-posture acceptance for the extension-host binary
-// (eshu-hq/eshu#8877 Leaf 2): the binary serves operator health only and
-// carries no enablement path. Any claim-flow flag is a startup error, a
-// bad listen address fails closed, and the metrics surface proves zero
-// claim flow observably.
+// Dark-posture acceptance for the extension-host binary: the binary serves
+// operator health only and carries no enablement path by default. Any
+// unknown flag is a startup error, a bad listen address fails closed, and
+// the metrics surface proves zero claim flow observably.
 package main
 
 import (
@@ -53,7 +52,7 @@ func TestParseFlagsDefaultsToDarkAdminListen(t *testing.T) {
 }
 
 func TestParseFlagsExposeNoEnablementPath(t *testing.T) {
-	// The cutover gate (eshu-hq/eshu#8877) adds exactly two flags to the
+	// The cutover gate adds exactly two flags to the
 	// dark surface: --claims-enabled and --dry-run. The plane URL, lease
 	// timings, and producer identity stay environment-only by design, so
 	// they never appear here.

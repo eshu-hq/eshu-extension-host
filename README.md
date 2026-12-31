@@ -100,6 +100,7 @@ without committing results.
 | [docs/contracts.md](docs/contracts.md) | The claim contract and the `v1alpha1` / `v1alpha3` protocol boundary |
 | [docs/architecture.md](docs/architecture.md) | Where the host sits in Eshu, stateless boundaries, and Mermaid diagrams |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Local gates, coverage floor, and CI lanes |
+| [SECURITY.md](SECURITY.md) | Supported versions, security expectations, and vulnerability reporting |
 
 Vocabulary the docs lean on: a claim is one unit of collector work
 handed out by Eshu, a lease is its time limit, a heartbeat extends
@@ -134,5 +135,5 @@ race suite with its coverage floor.
 See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull
 request. Report vulnerabilities privately per [SECURITY.md](SECURITY.md)
 (and the org-level
-[security policy](https://github.com/eshu-hq/.github/blob/main/SECURITY.md)).
-The license is MIT; see [LICENSE](LICENSE).
+[security policy](https://github.com/eshu-hq/.github/blob/main/SECURITY.md)),
+not as a public issue. The license is MIT; see [LICENSE](LICENSE).
