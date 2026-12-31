@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 eshu-hq
 
-// Import boundary for the extension host (eshu-hq/eshu#8877 Leaf 2,
-// template eshu-hq/eshu#6710; observability parity
-// eshu-hq/eshu-extension-host#48): the host must not import the in-tree
-// monorepo or any claim-plane-capable dependency. Postgres, graph,
+// Import boundary for the extension host: the host must not import the
+// in-tree monorepo or any claim-plane-capable dependency. Postgres, graph,
 // cloud, parser, cross-collector, and JWT libraries would each be a
 // claim-flow or data-plane foothold, so their presence fails the
 // build. The only external surface is the published SDK telemetry
@@ -99,15 +97,15 @@ func isStdlibImport(p string) bool {
 	return !strings.Contains(first, ".")
 }
 
-// ownModulePrefix is this module itself. The worker-loop lane
-// (eshu-hq/eshu#8877 Lane C) added it so internal/worker can depend on
-// the cutovercontract seam without tripping the whole-module guard.
+// ownModulePrefix is this module itself. It is allowlisted so
+// internal/worker can depend on the cutovercontract seam without tripping
+// the whole-module guard.
 // Matching is exact-or-slash (see hasModuleRoot): lookalike roots such
 // as github.com/eshu-hq/eshu-extension-hostile/ stay outside.
 const ownModulePrefix = "github.com/eshu-hq/eshu-extension-host/"
 
 // allowedExternalRoots are the only external module roots a source
-// file in this module may import (observability parity, #48): the
+// file in this module may import (observability parity): the
 // three published SDK modules the telemetry stack is built on, the
 // OTEL API/SDK package tree, and the Prometheus client. Transitive
 // dependencies of those modules (gRPC, protobuf, procfs, and friends)
@@ -179,12 +177,11 @@ func TestIsStdlibImportRejectsClaimPlanePaths(t *testing.T) {
 }
 
 func TestOwnModuleAllowlistIsNarrow(t *testing.T) {
-	// The worker-loop lane (eshu-hq/eshu#8877 Lane C) carves this module
-	// itself out of the stdlib-only module test so internal/worker can
-	// depend on the cutovercontract seam, and observability parity (#48)
-	// adds exactly the SDK telemetry roots. Any other dotted path,
-	// including lookalike org paths and sibling SDK modules, still
-	// reads as disallowed.
+	// This module itself is carved out of the stdlib-only module test so
+	// internal/worker can depend on the cutovercontract seam, and
+	// observability parity adds exactly the SDK telemetry roots. Any other
+	// dotted path, including lookalike org paths and sibling SDK modules,
+	// still reads as disallowed.
 	for _, p := range []string{
 		"github.com/eshu-hq/eshu-extension-host/internal/worker",
 		"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract",
@@ -232,9 +229,9 @@ func TestModuleImportsAreAllowlisted(t *testing.T) {
 	// is stdlib, own-module, or one of the narrow SDK-telemetry roots,
 	// so no claim-plane-capable dependency can enter under an unlisted
 	// path.
-	// The worker-loop lane (eshu-hq/eshu#8877 Lane C) opened the
-	// own-module carve-out (see isAllowedModuleImport and
-	// TestOwnModuleAllowlistIsNarrow); the ban list above is unchanged.
+	// The own-module carve-out permits internal package imports (see
+	// isAllowedModuleImport and TestOwnModuleAllowlistIsNarrow); the ban
+	// list above is unchanged.
 	// (An unlisted path added to go.mod breaks `go mod tidy -diff` and
 	// the lint-lane `go list -m` check first; this test is the second
 	// lock on the same door.)

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 eshu-hq
 
-// Cutover-gate acceptance for the extension-host binary
-// (eshu-hq/eshu#8877): the worker loop stays dark by default and runs
-// only behind --claims-enabled or a Go true spelling of
-// ESHU_EXTENSIONHOST_CUTOVER_ENABLED,
+// Cutover-gate acceptance for the extension-host binary: the worker loop
+// stays dark by default and runs only behind --claims-enabled or a Go true
+// spelling of ESHU_EXTENSIONHOST_CUTOVER_ENABLED,
 // with --dry-run replacing the commit step by a compare sink.
 package main
 

@@ -144,7 +144,7 @@ func TestContractForCarriesDivergentSourceSystem(t *testing.T) {
 // TestLoopTerminalOnBlankSourceSystem proves a grant without a planned
 // source system fails terminal before any child launch: the satellite
 // door would refuse the echo, so running the child can never commit and
-// only burns the hold. The verdict for #8877 orders terminal, never a
+// only burns the hold. The contract orders a terminal failure, never a
 // retryable spin.
 func TestLoopTerminalOnBlankSourceSystem(t *testing.T) {
 	runner := &fakeRunner{run: func(context.Context, []byte) ([]byte, error) {

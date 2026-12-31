@@ -15,17 +15,17 @@ import (
 
 // This file freezes the CI workflow, lint-pin, and coverage-floor contract
 // after the inline lane bodies moved to the pinned eshu-hq/.github reusable
-// workflow (eshu-hq/eshu-extension-host#40). Workflow and config checks use
-// plain text/regex parsing, with no YAML dependency.
+// workflow. Workflow and config checks use plain text/regex parsing, with
+// no YAML dependency.
 
 const (
 	ciWorkflowPath = ".github/workflows/ci.yml"
 
 	// wantReusableUses is the pinned go-collector-ci v3 commit carrying the
-	// default-on docs-check lane (#48), never a mutable tag. Tests that
-	// reason about reusable behavior derive from this pin, so moving it
-	// requires re-verifying the upstream body.
-	wantReusableUses = "eshu-hq/.github/.github/workflows/go-collector-ci.yml@84ec542767d3c917279e78f09f7a8b15092ce055"
+	// default-on docs-check and public-hygiene lanes, never a mutable tag.
+	// Tests that reason about reusable behavior derive from this pin, so
+	// moving it requires re-verifying the upstream body.
+	wantReusableUses = "eshu-hq/.github/.github/workflows/go-collector-ci.yml@343f038577d14aee2ea588ee4b85827cc0467a9c"
 
 	wantGolangciLintVersion = "v2.13.0"
 )

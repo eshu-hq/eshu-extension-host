@@ -1,7 +1,6 @@
-# CI gates for eshu-extension-host. Refs eshu-hq/eshu#8877, part of
-# eshu-hq/eshu#6707 (template eshu-hq/eshu#6710: CI rejects Eshu internal
-# and cross-collector implementation imports — enforced by the boundary
-# lane and the test/race suites).
+# CI gates for eshu-extension-host: CI rejects Eshu internal and
+# cross-collector implementation imports — enforced by the boundary
+# lane and the test/race suites.
 #
 # Thin caller over the shared lane bodies in
 # eshu-hq/.github/.github/workflows/go-collector-ci.yml (v3, pinned below).
@@ -11,15 +10,15 @@
 # `ci-complete` aggregator. Only `ci-complete` is ever required in a ruleset.
 #
 # Effective lane set inside `lanes`: lint, test, race, shell, image,
-# boundary, govulncheck, gosec, actionlint, docs-check (default-on in
-# the reusable; requires AGENTS.md, docs/reference/telemetry.md, and
-# doc.go per Go package).
+# boundary, govulncheck, gosec, actionlint, docs-check, public-hygiene
+# (both default-on in the reusable; docs-check requires AGENTS.md,
+# docs/reference/telemetry.md, and doc.go per Go package).
 #
 # Pinned actions (re-verify with git ls-remote when auditing; Dependabot
 # github-actions proposes bumps, weekly grouped):
 #   actions/checkout v7.0.1              3d3c42e5aac5ba805825da76410c181273ba90b1
 #   dorny/paths-filter v4                ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d
-#   eshu-hq/.github v3                   84ec542767d3c917279e78f09f7a8b15092ce055
+#   eshu-hq/.github v3                   343f038577d14aee2ea588ee4b85827cc0467a9c
 # Go tools (passed as inputs; hash-verified by the toolchain on install):
 #   golangci-lint v2.13.0 (config in .golangci.yml)
 #   govulncheck v1.9.0, run with -scan package (Go 1.26 SSA-safe)
@@ -125,7 +124,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: eshu-hq/.github/.github/workflows/go-collector-ci.yml@84ec542767d3c917279e78f09f7a8b15092ce055 # v3
+    uses: eshu-hq/.github/.github/workflows/go-collector-ci.yml@343f038577d14aee2ea588ee4b85827cc0467a9c # v3
     with:
       module: extension-host
       go-version-file: go.mod
@@ -169,7 +168,7 @@ jobs:
           echo "FAIL: claim enablement started the dark binary"; exit 1
         fi
       run-boundary: ${{ github.event_name != 'pull_request' || needs.changes.outputs.go == 'true' || needs.changes.outputs.misc == 'true' || needs.changes.outputs.workflows == 'true' }}
-      # Enforce the SDK-telemetry-only build closure (#48): the three
+      # Enforce the SDK-telemetry-only build closure: the three
       # pinned eshu-sdk modules are the only direct external surface;
       # the linked package closure may additionally carry their OTEL /
       # Prometheus transitive roots. Eshu core, other eshu-sdk modules,

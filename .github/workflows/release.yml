@@ -1,5 +1,4 @@
-# eshu-extension-host release (Refs eshu-hq/eshu#8877, part of
-# eshu-hq/eshu#6707).
+# eshu-extension-host release workflow.
 #
 # Tags `v[0-9]*` publish `ghcr.io/eshu-hq/eshu-extension-host` images with
 # SLSA provenance, keyless Cosign signature, an SPDX SBOM, SBOM attestation,

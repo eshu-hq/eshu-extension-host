@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 eshu-hq
 
-// Adapter acceptance for the dark extension host (eshu-hq/eshu#8877):
+// Adapter acceptance for the dark extension host:
 // ProcessRunner speaks the worker-loop runner seam over stdio. Child
 // processes are POSIX sh scripts so the suite runs anywhere sh exists,
 // including with -race and GOMAXPROCS=2.
