@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
+	"github.com/eshu-hq/eshu-sdk/workflowv1"
 )
 
 // Spec pins below name the module-cache file and line that fixes them.
@@ -41,34 +42,48 @@ const (
 	specContentType = "application/json"
 )
 
-// specRoutes is the RouteTable subset this seam speaks
-// (workflowv1/http.go RouteTable: v0.1.0 pins plus the v0.2.0
-// CommitClaimFacts addition, all POST with a JSON body).
+// specRoutes is the RouteTable subset this seam speaks (all POST with a
+// JSON body), including both claim-plane and read-plane routes.
 var specRoutes = map[string]string{
-	"ClaimNext":          "/workflow.v1/ClaimNext",
-	"HeartbeatClaim":     "/workflow.v1/HeartbeatClaim",
-	"CommitClaimFacts":   "/workflow.v1/CommitClaimFacts",
-	"CompleteClaim":      "/workflow.v1/CompleteClaim",
-	"ReleaseClaim":       "/workflow.v1/ReleaseClaim",
-	"FailClaimRetryable": "/workflow.v1/FailClaimRetryable",
-	"FailClaimTerminal":  "/workflow.v1/FailClaimTerminal",
+	"ClaimNext":              "/workflow.v1/ClaimNext",
+	"HeartbeatClaim":         "/workflow.v1/HeartbeatClaim",
+	"CommitClaimFacts":       "/workflow.v1/CommitClaimFacts",
+	"CompleteClaim":          "/workflow.v1/CompleteClaim",
+	"ReleaseClaim":           "/workflow.v1/ReleaseClaim",
+	"FailClaimRetryable":     "/workflow.v1/FailClaimRetryable",
+	"FailClaimTerminal":      "/workflow.v1/FailClaimTerminal",
+	"GetRunStatus":           "/workflow.v1/GetRunStatus",
+	"ListRuns":               "/workflow.v1/ListRuns",
+	"ListCollectorInstances": "/workflow.v1/ListCollectorInstances",
 }
 
 func TestSpecGoldenRoutes(t *testing.T) {
 	got := map[string]string{
-		"ClaimNext":          pathClaimNext,
-		"HeartbeatClaim":     pathHeartbeatClaim,
-		"CommitClaimFacts":   pathCommitClaimFacts,
-		"CompleteClaim":      pathCompleteClaim,
-		"ReleaseClaim":       pathReleaseClaim,
-		"FailClaimRetryable": pathFailClaimRetryable,
-		"FailClaimTerminal":  pathFailClaimTerminal,
+		"ClaimNext":              pathClaimNext,
+		"HeartbeatClaim":         pathHeartbeatClaim,
+		"CommitClaimFacts":       pathCommitClaimFacts,
+		"CompleteClaim":          pathCompleteClaim,
+		"ReleaseClaim":           pathReleaseClaim,
+		"FailClaimRetryable":     pathFailClaimRetryable,
+		"FailClaimTerminal":      pathFailClaimTerminal,
+		"GetRunStatus":           pathGetRunStatus,
+		"ListRuns":               pathListRuns,
+		"ListCollectorInstances": pathListCollectorInstances,
 	}
 	for op, want := range specRoutes {
 		if got[op] != want {
 			t.Errorf("route %s = %q, want spec literal %q", op, got[op], want)
 		}
 	}
+	// Unknown operation fails fast at init.
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("routePath(unknown) did not panic, want panic")
+			}
+		}()
+		_ = routePath(workflowv1.Operation("UnknownOp"))
+	}()
 }
 
 func TestSpecGoldenRequestHeaders(t *testing.T) {
@@ -327,4 +342,84 @@ func TestSpecGoldenClaimMutationTags(t *testing.T) {
 		t.Fatalf("ClaimMutation = %+v, want the fenced epoch", decoded)
 	}
 	_ = obj
+}
+
+// TestWorkflowV1WireCompatRoundTrip proves every outbound JSON body the
+// client marshals strict-decodes cleanly into the canonical workflowv1
+// wire types while preserving exact key sets (zero visible_at omitted).
+func TestWorkflowV1WireCompatRoundTrip(t *testing.T) {
+	if workflowv1.MaxCommitResultBytes != cutovercontract.DefaultCommitResultBytes {
+		t.Fatalf("MaxCommitResultBytes = %d, want %d", workflowv1.MaxCommitResultBytes, cutovercontract.DefaultCommitResultBytes)
+	}
+	if workflowv1.MaxCommitBodyBytes != cutovercontract.DefaultCommitBodyBytes {
+		t.Fatalf("MaxCommitBodyBytes = %d, want %d", workflowv1.MaxCommitBodyBytes, cutovercontract.DefaultCommitBodyBytes)
+	}
+
+	now := time.Date(2026, 11, 8, 1, 0, 0, 0, time.UTC)
+
+	// ClaimMutation wire bytes: zero VisibleAt omitted, strict-decodes into workflowv1.ClaimMutation.
+	base := workflowv1.ClaimMutation{
+		WorkItemID: "w1", ClaimID: "c1", FencingToken: 7,
+		OwnerID: "test-producer", ObservedAt: now, LeaseDuration: time.Minute,
+	}
+	baseRaw, err := json.Marshal(marshalClaimMutation(base))
+	if err != nil {
+		t.Fatalf("marshal base ClaimMutation: %v", err)
+	}
+	wantKeys(t, "base ClaimMutation", string(baseRaw),
+		"work_item_id", "claim_id", "fencing_token", "owner_id", "observed_at", "lease_duration_ns")
+	var decodedMut workflowv1.ClaimMutation
+	if err := decodeStrict(baseRaw, &decodedMut); err != nil {
+		t.Fatalf("strict-decode base ClaimMutation into workflowv1.ClaimMutation: %v", err)
+	}
+	if decodedMut != base {
+		t.Fatalf("decoded ClaimMutation = %+v, want %+v", decodedMut, base)
+	}
+
+	// Retryable failure with non-zero VisibleAt strict-decodes cleanly.
+	withFail := base
+	withFail.FailureClass = "rate_limited"
+	withFail.FailureMessage = "slow down"
+	withFail.FailureOperation = "collector_run"
+	withFail.FailureStatusCode = 429
+	withFail.VisibleAt = now.Add(30 * time.Second)
+	failRaw, err := json.Marshal(marshalClaimMutation(withFail))
+	if err != nil {
+		t.Fatalf("marshal fail ClaimMutation: %v", err)
+	}
+	var decodedFail workflowv1.ClaimMutation
+	if err := decodeStrict(failRaw, &decodedFail); err != nil {
+		t.Fatalf("strict-decode fail ClaimMutation into workflowv1.ClaimMutation: %v", err)
+	}
+	if decodedFail != withFail {
+		t.Fatalf("decoded fail ClaimMutation = %+v, want %+v", decodedFail, withFail)
+	}
+
+	// CommitClaimFactsRequest wire bytes: zero VisibleAt omitted, strict-decodes into workflowv1.CommitClaimFactsRequest.
+	commitReq := workflowv1.CommitClaimFactsRequest{
+		ClaimMutation:  base,
+		IdempotencyKey: "c1",
+		ResultJSON:     json.RawMessage(`{"state":"complete"}`),
+		ScopeID:        "scope-1",
+		SourceRunID:    "sr-1",
+		GenerationID:   "gen-1",
+	}
+	commitRaw, err := json.Marshal(commitRequestWire{CommitClaimFactsRequest: commitReq})
+	if err != nil {
+		t.Fatalf("marshal CommitClaimFactsRequest: %v", err)
+	}
+	wantKeys(t, "CommitClaimFactsRequest", string(commitRaw),
+		"work_item_id", "claim_id", "fencing_token", "owner_id",
+		"observed_at", "lease_duration_ns", "idempotency_key", "result_json",
+		"scope_id", "source_run_id", "generation_id")
+	var decodedCommit workflowv1.CommitClaimFactsRequest
+	if err := decodeStrict(commitRaw, &decodedCommit); err != nil {
+		t.Fatalf("strict-decode CommitClaimFactsRequest into workflowv1.CommitClaimFactsRequest: %v", err)
+	}
+	if decodedCommit.WorkItemID != "w1" || decodedCommit.IdempotencyKey != "c1" ||
+		string(decodedCommit.ResultJSON) != `{"state":"complete"}` ||
+		decodedCommit.ScopeID != "scope-1" || decodedCommit.SourceRunID != "sr-1" ||
+		decodedCommit.GenerationID != "gen-1" {
+		t.Fatalf("decoded CommitClaimFactsRequest = %+v, want %+v", decodedCommit, commitReq)
+	}
 }

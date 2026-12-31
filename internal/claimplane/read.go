@@ -14,71 +14,13 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
-)
-
-// Read-plane route paths matching the workflow.v1 route table.
-const (
-	pathGetRunStatus           = "/workflow.v1/GetRunStatus"
-	pathListRuns               = "/workflow.v1/ListRuns"
-	pathListCollectorInstances = "/workflow.v1/ListCollectorInstances"
+	"github.com/eshu-hq/eshu-sdk/workflowv1"
 )
 
 // compile check: Client satisfies the optional RunStatusReader seam.
 var _ cutovercontract.RunStatusReader = (*Client)(nil)
-
-type getRunStatusRequest struct {
-	RunID string `json:"run_id"`
-}
-
-type wireRun struct {
-	RunID              string    `json:"run_id"`
-	TriggerKind        string    `json:"trigger_kind,omitempty"`
-	Status             string    `json:"status"`
-	RequestedScopeSet  string    `json:"requested_scope_set,omitempty"`
-	RequestedCollector string    `json:"requested_collector,omitempty"`
-	CreatedAt          time.Time `json:"created_at,omitempty"`
-	UpdatedAt          time.Time `json:"updated_at,omitempty"`
-	FinishedAt         time.Time `json:"finished_at,omitempty"`
-}
-
-type wireRunProgress struct {
-	CollectorKind string `json:"collector_kind"`
-}
-
-type getRunStatusResponse struct {
-	Run      wireRun           `json:"run"`
-	Progress []wireRunProgress `json:"progress,omitempty"`
-	AsOf     time.Time         `json:"as_of,omitempty"`
-}
-
-type listRunsResponse struct {
-	Runs       []wireRun `json:"runs"`
-	NextCursor string    `json:"next_cursor,omitempty"`
-	AsOf       time.Time `json:"as_of,omitempty"`
-}
-
-type wireCollectorInstance struct {
-	InstanceID     string    `json:"instance_id"`
-	CollectorKind  string    `json:"collector_kind"`
-	Mode           string    `json:"mode"`
-	Enabled        bool      `json:"enabled"`
-	Bootstrap      bool      `json:"bootstrap"`
-	ClaimsEnabled  bool      `json:"claims_enabled"`
-	DisplayName    string    `json:"display_name,omitempty"`
-	Configuration  string    `json:"configuration,omitempty"`
-	LastObservedAt time.Time `json:"last_observed_at,omitempty"`
-	DeactivatedAt  time.Time `json:"deactivated_at,omitempty"`
-	CreatedAt      time.Time `json:"created_at,omitempty"`
-	UpdatedAt      time.Time `json:"updated_at,omitempty"`
-}
-
-type listCollectorInstancesResponse struct {
-	Instances []wireCollectorInstance `json:"instances,omitempty"`
-	AsOf      time.Time               `json:"as_of,omitempty"`
-}
 
 // GetRunStatus reads one workflow run's status and requested_scope_set from
 // POST /workflow.v1/GetRunStatus. A missing run (HTTP 404 or code not_found)
@@ -92,14 +34,14 @@ func (c *Client) GetRunStatus(ctx context.Context, runID string) (cutovercontrac
 	if trimmed == "" {
 		return cutovercontract.RunStatus{}, errors.New("claimplane GetRunStatus: run id is required")
 	}
-	status, envelope, body, err := c.roundTrip(ctx, op, pathGetRunStatus, getRunStatusRequest{RunID: trimmed})
+	status, envelope, body, err := c.roundTrip(ctx, op, pathGetRunStatus, workflowv1.GetRunStatusRequest{RunID: trimmed})
 	if err != nil {
 		return cutovercontract.RunStatus{}, err
 	}
 	if status < 200 || status > 299 {
 		return cutovercontract.RunStatus{}, c.readCallError(op, status, envelope)
 	}
-	var resp getRunStatusResponse
+	var resp workflowv1.GetRunStatusResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return cutovercontract.RunStatus{}, c.callErrorText(op, CodeInvalid, err.Error())
 	}
@@ -108,12 +50,12 @@ func (c *Client) GetRunStatus(ctx context.Context, runID string) (cutovercontrac
 	}
 	collectorKind := strings.TrimSpace(resp.Run.RequestedCollector)
 	if collectorKind == "" && len(resp.Progress) > 0 {
-		collectorKind = strings.TrimSpace(resp.Progress[0].CollectorKind)
+		collectorKind = strings.TrimSpace(string(resp.Progress[0].CollectorKind))
 	}
 	return cutovercontract.RunStatus{
 		RunID:               resp.Run.RunID,
-		TriggerKind:         resp.Run.TriggerKind,
-		State:               resp.Run.Status,
+		TriggerKind:         string(resp.Run.TriggerKind),
+		State:               string(resp.Run.Status),
 		RequestedScopeSet:   resp.Run.RequestedScopeSet,
 		RequestedCollector:  resp.Run.RequestedCollector,
 		CollectorKind:       collectorKind,
@@ -134,14 +76,19 @@ func (c *Client) ListRuns(ctx context.Context, req cutovercontract.ListRunsReque
 	if req.Limit < 0 || req.Limit > 1000 {
 		return cutovercontract.ListRunsPage{}, errors.New("claimplane ListRuns: limit must be between 0 and 1000")
 	}
-	status, envelope, body, err := c.roundTrip(ctx, op, pathListRuns, req)
+	wireReq := workflowv1.ListRunsRequest{
+		Status: workflowv1.RunStatus(req.Status),
+		Limit:  req.Limit,
+		Cursor: req.Cursor,
+	}
+	status, envelope, body, err := c.roundTrip(ctx, op, pathListRuns, wireReq)
 	if err != nil {
 		return cutovercontract.ListRunsPage{}, err
 	}
 	if status < 200 || status > 299 {
 		return cutovercontract.ListRunsPage{}, c.readCallError(op, status, envelope)
 	}
-	var resp listRunsResponse
+	var resp workflowv1.ListRunsResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return cutovercontract.ListRunsPage{}, c.callErrorText(op, CodeInvalid, err.Error())
 	}
@@ -152,8 +99,8 @@ func (c *Client) ListRuns(ctx context.Context, req cutovercontract.ListRunsReque
 		}
 		runs = append(runs, cutovercontract.RunSummary{
 			RunID:              entry.RunID,
-			TriggerKind:        entry.TriggerKind,
-			State:              entry.Status,
+			TriggerKind:        string(entry.TriggerKind),
+			State:              string(entry.Status),
 			RequestedScopeSet:  entry.RequestedScopeSet,
 			RequestedCollector: entry.RequestedCollector,
 			CreatedAt:          entry.CreatedAt,
@@ -182,7 +129,7 @@ func (c *Client) ListCollectorInstances(ctx context.Context) ([]cutovercontract.
 	if status < 200 || status > 299 {
 		return nil, c.readCallError(op, status, envelope)
 	}
-	var resp listCollectorInstancesResponse
+	var resp workflowv1.ListCollectorInstancesResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, c.callErrorText(op, CodeInvalid, err.Error())
 	}
@@ -193,8 +140,8 @@ func (c *Client) ListCollectorInstances(ctx context.Context) ([]cutovercontract.
 		}
 		instances = append(instances, cutovercontract.CollectorInstance{
 			InstanceID:     entry.InstanceID,
-			CollectorKind:  entry.CollectorKind,
-			Mode:           entry.Mode,
+			CollectorKind:  string(entry.CollectorKind),
+			Mode:           string(entry.Mode),
 			Enabled:        entry.Enabled,
 			Bootstrap:      entry.Bootstrap,
 			ClaimsEnabled:  entry.ClaimsEnabled,
@@ -212,7 +159,7 @@ func (c *Client) ListCollectorInstances(ctx context.Context) ([]cutovercontract.
 // readCallError renders a non-2xx read-plane response, wrapping
 // cutovercontract.ErrRunNotFound when the plane responds with HTTP 404 or
 // protocol code not_found.
-func (c *Client) readCallError(op string, status int, envelope errorEnvelope) error {
+func (c *Client) readCallError(op string, status int, envelope workflowv1.ErrorEnvelope) error {
 	if status == http.StatusNotFound || strings.TrimSpace(envelope.Code) == CodeNotFound {
 		if strings.TrimSpace(envelope.Code) == "" {
 			envelope.Code = CodeNotFound

@@ -2,9 +2,9 @@
 // Copyright (c) 2026 eshu-hq
 
 // Commit lane: CommitClaimFacts persists one held claim's verbatim
-// collector result through the claimed-commit fence. It posts the spec
-// CommitClaimFactsRequest (eshu-workflow workflow.v1 workflowv1/commit.go)
-// and only the {"ok":true} ack counts as committed.
+// collector result through the claimed-commit fence. It posts the
+// canonical workflowv1.CommitClaimFactsRequest and only the {"ok":true}
+// ack counts as committed.
 package claimplane
 
 import (
@@ -15,29 +15,17 @@ import (
 	"time"
 
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
+	"github.com/eshu-hq/eshu-sdk/workflowv1"
 )
 
-// commitEnvelope is the spec CommitClaimFactsRequest (eshu-workflow
-// workflow.v1 workflowv1/commit.go): the fenced mutation flat on the wire beside the
-// idempotency key, the planned identity, and the verbatim result. The
-// result rides as raw JSON so neither this client nor the satellite proxy
-// interprets it — only core strict-decodes it.
-type commitEnvelope struct {
-	WorkItemID         string          `json:"work_item_id"`
-	ClaimID            string          `json:"claim_id"`
-	FencingToken       int64           `json:"fencing_token"`
-	OwnerID            string          `json:"owner_id"`
-	ObservedAt         time.Time       `json:"observed_at"`
-	LeaseDuration      time.Duration   `json:"lease_duration_ns"`
-	TenantID           string          `json:"tenant_id,omitempty"`
-	WorkspaceID        string          `json:"workspace_id,omitempty"`
-	SubjectClass       string          `json:"subject_class,omitempty"`
-	PolicyRevisionHash string          `json:"policy_revision_hash,omitempty"`
-	ScopeID            string          `json:"scope_id"`
-	SourceRunID        string          `json:"source_run_id"`
-	GenerationID       string          `json:"generation_id"`
-	IdempotencyKey     string          `json:"idempotency_key"`
-	ResultJSON         json.RawMessage `json:"result_json"`
+// commitRequestWire marshals workflowv1.CommitClaimFactsRequest with
+// zero VisibleAt omitted. Go's encoding/json never omits a zero
+// time.Time under omitempty, so the top-level pointer shadows the
+// embedded ClaimMutation.VisibleAt field and keeps the wire JSON
+// byte-identical without an extra "visible_at":"0001-01-01T00:00:00Z".
+type commitRequestWire struct {
+	workflowv1.CommitClaimFactsRequest
+	VisibleAt *time.Time `json:"visible_at,omitempty"`
 }
 
 // CommitClaimFacts persists one held claim's verbatim collector result
@@ -66,36 +54,40 @@ func (c *Client) CommitClaimFacts(ctx context.Context, lease cutovercontract.Lea
 	if len(resultJSON) == 0 {
 		return fmt.Errorf("claimplane %s: result is required", op)
 	}
-	if len(resultJSON) > cutovercontract.DefaultCommitResultBytes {
+	if len(resultJSON) > workflowv1.MaxCommitResultBytes {
 		return c.callErrorText(op, CodeInvalid, fmt.Sprintf("result is %d bytes, over the %d-byte cap",
-			len(resultJSON), cutovercontract.DefaultCommitResultBytes))
+			len(resultJSON), workflowv1.MaxCommitResultBytes))
 	}
 	if err := c.checkGrant(ctx); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(commitEnvelope{
-		WorkItemID:         lease.LeaseID,
-		ClaimID:            lease.ClaimID,
-		FencingToken:       lease.FencingToken,
-		OwnerID:            c.prodID,
-		ObservedAt:         c.clock().UTC(),
-		LeaseDuration:      c.leaseDuration,
-		TenantID:           lease.TenantID,
-		WorkspaceID:        lease.WorkspaceID,
-		SubjectClass:       lease.SubjectClass,
-		PolicyRevisionHash: lease.PolicyRevisionHash,
-		ScopeID:            lease.ScopeID,
-		SourceRunID:        lease.SourceRunID,
-		GenerationID:       lease.GenerationID,
-		IdempotencyKey:     lease.ClaimID,
-		ResultJSON:         resultJSON,
+	raw, err := json.Marshal(commitRequestWire{
+		CommitClaimFactsRequest: workflowv1.CommitClaimFactsRequest{
+			ClaimMutation: workflowv1.ClaimMutation{
+				WorkItemID:         lease.LeaseID,
+				ClaimID:            lease.ClaimID,
+				FencingToken:       lease.FencingToken,
+				OwnerID:            c.prodID,
+				ObservedAt:         c.clock().UTC(),
+				LeaseDuration:      c.leaseDuration,
+				TenantID:           lease.TenantID,
+				WorkspaceID:        lease.WorkspaceID,
+				SubjectClass:       lease.SubjectClass,
+				PolicyRevisionHash: lease.PolicyRevisionHash,
+			},
+			IdempotencyKey: lease.ClaimID,
+			ResultJSON:     resultJSON,
+			ScopeID:        lease.ScopeID,
+			SourceRunID:    lease.SourceRunID,
+			GenerationID:   lease.GenerationID,
+		},
 	})
 	if err != nil {
 		return c.callErrorText(op, CodeInvalid, err.Error())
 	}
-	if len(raw) > cutovercontract.DefaultCommitBodyBytes {
+	if len(raw) > workflowv1.MaxCommitBodyBytes {
 		return c.callErrorText(op, CodeInvalid, fmt.Sprintf("body is %d bytes, over the %d-byte cap",
-			len(raw), cutovercontract.DefaultCommitBodyBytes))
+			len(raw), workflowv1.MaxCommitBodyBytes))
 	}
 	// Pass the already-marshaled envelope through: RawMessage embeds the
 	// result verbatim, and the length above is the exact wire length.

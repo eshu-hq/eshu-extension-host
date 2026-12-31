@@ -18,7 +18,28 @@ import (
 	"time"
 
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
+	"github.com/eshu-hq/eshu-sdk/workflowv1"
 )
+
+// claimMutationWire marshals workflowv1.ClaimMutation with zero
+// VisibleAt omitted. Go's encoding/json never omits a zero time.Time
+// under omitempty, so the top-level pointer shadows the embedded
+// ClaimMutation.VisibleAt field and keeps Heartbeat, Complete, Release,
+// and FailTerminal byte-identical to the pre-telemetry wire shape while
+// sourcing every field and JSON tag from workflowv1.ClaimMutation.
+type claimMutationWire struct {
+	workflowv1.ClaimMutation
+	VisibleAt *time.Time `json:"visible_at,omitempty"`
+}
+
+func marshalClaimMutation(m workflowv1.ClaimMutation) claimMutationWire {
+	wire := claimMutationWire{ClaimMutation: m}
+	if !m.VisibleAt.IsZero() {
+		visible := m.VisibleAt
+		wire.VisibleAt = &visible
+	}
+	return wire
+}
 
 // Heartbeat renews the lease on a held claim epoch. The live-grant
 // gate applies: a revoked grant stops renewing the hold.
@@ -68,7 +89,7 @@ func (c *Client) Release(ctx context.Context, lease cutovercontract.Lease) error
 // already-held lease, and a revoked grant must not block that report.
 func (c *Client) FailRetryable(ctx context.Context, lease cutovercontract.Lease, detail cutovercontract.FailureDetail) error {
 	return c.mutate(ctx, "FailClaimRetryable", pathFailClaimRetryable, lease,
-		func(observedAt time.Time, req *cutovercontract.ClaimMutation) {
+		func(observedAt time.Time, req *workflowv1.ClaimMutation) {
 			req.FailureClass = sanitizeFailureClass(detail.Class, "retryable")
 			req.FailureMessage = boundFailureMessage(detail.Message, "claim failed retryable without caller message")
 			req.FailureOperation = sanitizeFailureOperation(detail.Operation)
@@ -86,7 +107,7 @@ func (c *Client) FailRetryable(ctx context.Context, lease cutovercontract.Lease,
 // plane, and a revoked grant must not block that report.
 func (c *Client) FailTerminal(ctx context.Context, lease cutovercontract.Lease, detail cutovercontract.FailureDetail) error {
 	return c.mutate(ctx, "FailClaimTerminal", pathFailClaimTerminal, lease,
-		func(_ time.Time, req *cutovercontract.ClaimMutation) {
+		func(_ time.Time, req *workflowv1.ClaimMutation) {
 			req.FailureClass = sanitizeFailureClass(detail.Class, "terminal")
 			req.FailureMessage = boundFailureMessage(detail.Message, "claim failed terminal without caller message")
 			req.FailureOperation = sanitizeFailureOperation(detail.Operation)
@@ -95,21 +116,21 @@ func (c *Client) FailTerminal(ctx context.Context, lease cutovercontract.Lease, 
 		})
 }
 
-// mutate sends one fenced lifecycle mutation: the spec ClaimMutation
-// epoch (work_item_id, claim_id, fencing_token, owner_id, observed_at,
-// lease_duration_ns). stamp, when non-nil, fills the outcome-specific
-// fields against the one observed_at this call stamps (the fail
-// outcomes' telemetry); a nil stamp sends the bare epoch. An epoch
-// without a fencing token can never move the plane, so it fails closed
-// before any byte touches the wire. The live-grant gate lives in the
-// callers, not here: ClaimNext, Heartbeat, CommitClaimFacts, and
-// Complete check the grant before mutating, while Release and the fail
-// outcomes report an already-held lease and must reach the plane even
-// under a revoked grant. A 2xx counts as success only when the body is
-// exactly the {"ok":true} acknowledgement.
+// mutate sends one fenced lifecycle mutation: the canonical
+// workflowv1.ClaimMutation epoch (work_item_id, claim_id, fencing_token,
+// owner_id, observed_at, lease_duration_ns). stamp, when non-nil, fills
+// the outcome-specific fields against the one observed_at this call
+// stamps (the fail outcomes' telemetry); a nil stamp sends the bare
+// epoch. An epoch without a fencing token can never move the plane, so
+// it fails closed before any byte touches the wire. The live-grant gate
+// lives in the callers, not here: ClaimNext, Heartbeat,
+// CommitClaimFacts, and Complete check the grant before mutating, while
+// Release and the fail outcomes report an already-held lease and must
+// reach the plane even under a revoked grant. A 2xx counts as success
+// only when the body is exactly the {"ok":true} acknowledgement.
 func (c *Client) mutate(
 	ctx context.Context, op, path string, lease cutovercontract.Lease,
-	stamp func(observedAt time.Time, req *cutovercontract.ClaimMutation),
+	stamp func(observedAt time.Time, req *workflowv1.ClaimMutation),
 ) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("claimplane %s: %w", op, err)
@@ -121,7 +142,7 @@ func (c *Client) mutate(
 		return fmt.Errorf("claimplane %s: fencing token is required", op)
 	}
 	observedAt := c.clock().UTC()
-	req := cutovercontract.ClaimMutation{
+	req := workflowv1.ClaimMutation{
 		WorkItemID:    lease.LeaseID,
 		ClaimID:       lease.ClaimID,
 		FencingToken:  lease.FencingToken,
@@ -132,7 +153,7 @@ func (c *Client) mutate(
 	if stamp != nil {
 		stamp(observedAt, &req)
 	}
-	status, envelope, body, err := c.roundTrip(ctx, op, path, req)
+	status, envelope, body, err := c.roundTrip(ctx, op, path, marshalClaimMutation(req))
 	if err != nil {
 		return err
 	}

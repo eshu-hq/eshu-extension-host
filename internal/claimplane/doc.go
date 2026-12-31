@@ -2,16 +2,16 @@
 // Copyright (c) 2026 eshu-hq
 
 // Package claimplane is the host-side remote claimed-service seam: claim,
-// heartbeat, terminal outcomes, and release over HTTP with a per-call
-// producer-grant check. It is the reduction of the in-tree
-// eshu go/internal/collector/extensionhost/remote/claim client (never
-// imported). Its only external dependency is the eshu-sdk/otel W3C
-// transport wrapping outbound calls (client_telemetry.go); the wire
-// shapes below are hand-pinned literals.
+// heartbeat, terminal outcomes, release, and workflow read queries over
+// HTTP with a per-call producer-grant check. It is the reduction of the
+// in-tree eshu go/internal/collector/extensionhost/remote/claim client
+// (never imported). Its external dependencies are the stdlib-only
+// github.com/eshu-hq/eshu-sdk/workflowv1 wire contract (routes, headers,
+// request/response shapes, error envelope, and protocol error codes) and
+// the eshu-sdk/otel W3C transport wrapping outbound calls
+// (client_telemetry.go).
 //
-// Wire mapping (spec-pinned routes, headers, envelope, ack, code
-// vocabulary, and ClaimNext request/response BODY field names —
-// spec_golden_test.go pins the literals and names the remaining gap):
+// Wire mapping (sourced from workflowv1 and pinned in spec_golden_test.go):
 //
 //	every request carries Content-Type: application/json and
 //	Workflow-Protocol-Version: 1 (the server rejects other majors
