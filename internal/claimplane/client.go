@@ -12,10 +12,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
+	"github.com/eshu-hq/eshu-sdk/workflowv1"
 )
 
 // DefaultMaxResponseBytes bounds one protocol response body. Claim grants
@@ -23,27 +25,36 @@ import (
 // buffering an untrusted server's output without limit.
 const DefaultMaxResponseBytes = 1 << 20
 
-// HTTP routes mirror the workflow.v1 route table (all POST with a JSON
-// body). Paths are pinned here as literals so the mapping stays reviewable
-// without the workflow dependency.
-const (
-	pathClaimNext          = "/workflow.v1/ClaimNext"
-	pathHeartbeatClaim     = "/workflow.v1/HeartbeatClaim"
-	pathCommitClaimFacts   = "/workflow.v1/CommitClaimFacts"
-	pathCompleteClaim      = "/workflow.v1/CompleteClaim"
-	pathReleaseClaim       = "/workflow.v1/ReleaseClaim"
-	pathFailClaimRetryable = "/workflow.v1/FailClaimRetryable"
-	pathFailClaimTerminal  = "/workflow.v1/FailClaimTerminal"
+// HTTP routes resolve from the canonical workflowv1.RouteTable (all POST
+// with a JSON body).
+var (
+	pathClaimNext              = routePath(workflowv1.OpClaimNext)
+	pathHeartbeatClaim         = routePath(workflowv1.OpHeartbeatClaim)
+	pathCommitClaimFacts       = routePath(workflowv1.OpCommitClaimFacts)
+	pathCompleteClaim          = routePath(workflowv1.OpCompleteClaim)
+	pathReleaseClaim           = routePath(workflowv1.OpReleaseClaim)
+	pathFailClaimRetryable     = routePath(workflowv1.OpFailClaimRetryable)
+	pathFailClaimTerminal      = routePath(workflowv1.OpFailClaimTerminal)
+	pathGetRunStatus           = routePath(workflowv1.OpGetRunStatus)
+	pathListRuns               = routePath(workflowv1.OpListRuns)
+	pathListCollectorInstances = routePath(workflowv1.OpListCollectorInstances)
 )
 
-// protocolVersionHeader carries the caller protocol major on every
-// request. The v0.1.0 server enforces it before any store call: a
-// missing or unknown major fails the call with version_mismatch, so a
-// client that omits it fails every call against the real plane.
-const (
-	protocolVersionHeader = "Workflow-Protocol-Version"
-	protocolVersion       = "1"
-)
+func routePath(op workflowv1.Operation) string {
+	route, ok := workflowv1.RouteFor(op)
+	if !ok {
+		panic(fmt.Sprintf("claimplane: unknown workflowv1 operation %q", op))
+	}
+	return route.Path
+}
+
+// protocolVersionHeader and protocolVersion carry the caller protocol
+// major on every request, single-sourced from workflowv1. The server
+// enforces it before any store call: a missing or unknown major fails
+// the call with version_mismatch.
+const protocolVersionHeader = workflowv1.VersionHeader
+
+var protocolVersion = strconv.Itoa(workflowv1.ProtocolVersion)
 
 // GrantSource re-reads the live producer-grant set. The client calls it on
 // every call, so a grant revoked during execution fails the next result
@@ -170,80 +181,10 @@ func NewClient(cfg Config) (*Client, error) {
 	}, nil
 }
 
-// claimNextResponse decodes the spec ClaimNextResponse read-subset
-// (eshu-workflow@v0.1.0 workflowv1/claim.go:154-157): issued plus exactly
-// one of a grant or a deferral. Only the fields this seam reads are
-// modelled — the granted work item and claim ids, and the deferral signal
-// with its retry delay. Decode is deliberately non-strict
-// (json.Unmarshal: unknown fields tolerated, trailing data rejected), so
-// the full server grant with its thirty-odd fields decodes while the
-// pre-conformance flat shape fails closed on the missing grant half. This
-// mirrors the in-tree client, which decodes with a plain Decoder.
-type claimNextResponse struct {
-	Issued   bool          `json:"issued"`
-	Grant    claimGrant    `json:"grant"`
-	Deferral claimDeferral `json:"deferral"`
-}
-
-// claimGrant is the spec ClaimedWorkItem read-subset: the work item and
-// claim halves this seam maps into a Lease — the work item id as the
-// opaque epoch key, the fencing token and planned identity for the
-// commit lane.
-type claimGrant struct {
-	WorkItem claimWorkItem `json:"work_item"`
-	Claim    claimRef      `json:"claim"`
-}
-
-// claimWorkItem carries the granted work item id, the planned identity
-// core matches the commit pin against, and the tenant boundary the
-// commit re-checks before persisting, and the planned source system
-// the satellite door requires on the commit echo. AttemptCount is the
-// spec attempt count the plane increments when it issues the claim;
-// the door requires the echo at attempt >= 1. LeaseExpiresAt rides
-// newer planes; older planes omit it and the client derives the hold
-// end from the requested TTL instead.
-type claimWorkItem struct {
-	WorkItemID         string    `json:"work_item_id"`
-	RunID              string    `json:"run_id,omitempty"`
-	ScopeID            string    `json:"scope_id"`
-	SourceRunID        string    `json:"source_run_id"`
-	GenerationID       string    `json:"generation_id"`
-	SourceSystem       string    `json:"source_system"`
-	AttemptCount       int       `json:"attempt_count"`
-	LeaseExpiresAt     time.Time `json:"lease_expires_at,omitempty"`
-	TenantID           string    `json:"tenant_id,omitempty"`
-	WorkspaceID        string    `json:"workspace_id,omitempty"`
-	SubjectClass       string    `json:"subject_class,omitempty"`
-	PolicyRevisionHash string    `json:"policy_revision_hash,omitempty"`
-}
-
-// claimRef carries the granted claim id, its fencing token, and the
-// lease expiry newer planes stamp on the claim half.
-type claimRef struct {
-	ClaimID        string    `json:"claim_id"`
-	FencingToken   int64     `json:"fencing_token"`
-	LeaseExpiresAt time.Time `json:"lease_expires_at,omitempty"`
-}
-
-// claimDeferral is the spec ClaimPacingDeferral read-subset
-// (eshu-workflow@v0.1.0 workflowv1/pacing.go:203-210): the pacing signal
-// and the grant delay in nanoseconds the runner must wait.
-type claimDeferral struct {
-	Signal     string        `json:"signal"`
-	RetryAfter time.Duration `json:"retry_after_ns"`
-}
-
 // ackResponse is the acknowledgement every lifecycle operation answers
 // with: exactly {"ok":true}.
 type ackResponse struct {
 	OK bool `json:"ok"`
-}
-
-// errorEnvelope is the JSON body for every protocol failure.
-type errorEnvelope struct {
-	Code              string `json:"code"`
-	Message           string `json:"message"`
-	RetryAfterSeconds int64  `json:"retry_after_seconds,omitempty"`
 }
 
 // ClaimNext asks the plane for the next eligible work item. It returns
@@ -281,9 +222,20 @@ func (c *Client) ClaimNext(ctx context.Context, req cutovercontract.ClaimRequest
 	if err := c.checkGrant(ctx); err != nil {
 		return cutovercontract.Lease{}, false, err
 	}
-	wire := req
-	if wire.ObservedAt.IsZero() {
-		wire.ObservedAt = c.clock().UTC()
+	observedAt := req.ObservedAt
+	if observedAt.IsZero() {
+		observedAt = c.clock().UTC()
+	}
+	wire := workflowv1.ClaimNextRequest{
+		Selector: workflowv1.ClaimSelector{
+			CollectorKind:       workflowv1.CollectorKind(sel.CollectorKind),
+			CollectorInstanceID: sel.CollectorInstanceID,
+			OwnerID:             sel.OwnerID,
+			ClaimID:             sel.ClaimID,
+			RotationSalt:        sel.RotationSalt,
+		},
+		ObservedAt: observedAt,
+		LeaseTTL:   req.LeaseTTL,
 	}
 	status, envelope, body, err := c.roundTrip(ctx, "ClaimNext", pathClaimNext, wire)
 	if err != nil {
@@ -304,18 +256,18 @@ func (c *Client) ClaimNext(ctx context.Context, req cutovercontract.ClaimRequest
 	case status < 200 || status > 299:
 		return cutovercontract.Lease{}, false, c.callError("ClaimNext", status, envelope)
 	}
-	var resp claimNextResponse
+	var resp workflowv1.ClaimNextResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return cutovercontract.Lease{}, false, c.callErrorText("ClaimNext", CodeInvalid, err.Error())
 	}
 	if !resp.Issued {
-		if strings.TrimSpace(resp.Deferral.Signal) == "" {
+		if strings.TrimSpace(string(resp.Deferral.Signal)) == "" {
 			return cutovercontract.Lease{}, false, c.callErrorText("ClaimNext", CodeInvalid, "unissued claim without deferral")
 		}
 		return cutovercontract.Lease{}, false, &CallError{
 			Op:         "ClaimNext",
 			Code:       CodePaced,
-			Message:    boundMessage("claim deferred: " + resp.Deferral.Signal),
+			Message:    boundMessage("claim deferred: " + string(resp.Deferral.Signal)),
 			RetryAfter: resp.Deferral.RetryAfter,
 		}
 	}
@@ -367,7 +319,7 @@ func (c *Client) ClaimNext(ctx context.Context, req cutovercontract.ClaimRequest
 // client already sent plus the requested TTL. The request is the
 // wire-stamped copy, never the caller's original, so the derivation
 // honors the injected Clock and takes no second wall-clock read.
-func claimDeadline(wire cutovercontract.ClaimRequest, item claimWorkItem, claim claimRef) time.Time {
+func claimDeadline(wire workflowv1.ClaimNextRequest, item workflowv1.WorkItem, claim workflowv1.Claim) time.Time {
 	if !item.LeaseExpiresAt.IsZero() {
 		return item.LeaseExpiresAt.UTC()
 	}
@@ -412,47 +364,47 @@ func (c *Client) checkGrant(ctx context.Context) error {
 // envelope (present on failures), and the bounded body.
 func (c *Client) roundTrip(
 	ctx context.Context, op, path string, request any,
-) (int, errorEnvelope, []byte, error) {
+) (int, workflowv1.ErrorEnvelope, []byte, error) {
 	raw, err := json.Marshal(request)
 	if err != nil {
-		return 0, errorEnvelope{}, nil, c.callErrorText(op, CodeInvalid, err.Error())
+		return 0, workflowv1.ErrorEnvelope{}, nil, c.callErrorText(op, CodeInvalid, err.Error())
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(raw))
 	if err != nil {
-		return 0, errorEnvelope{}, nil, c.callErrorText(op, CodeInvalid, err.Error())
+		return 0, workflowv1.ErrorEnvelope{}, nil, c.callErrorText(op, CodeInvalid, err.Error())
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set(protocolVersionHeader, protocolVersion)
 	httpResp, err := c.http.Do(httpReq)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return 0, errorEnvelope{}, nil, fmt.Errorf("claimplane %s: %w", op, ctxErr)
+			return 0, workflowv1.ErrorEnvelope{}, nil, fmt.Errorf("claimplane %s: %w", op, ctxErr)
 		}
-		return 0, errorEnvelope{}, nil, c.callErrorText(op, CodeTransport, err.Error())
+		return 0, workflowv1.ErrorEnvelope{}, nil, c.callErrorText(op, CodeTransport, err.Error())
 	}
 	defer func() { _ = httpResp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(httpResp.Body, c.max+1))
 	if err != nil {
-		return 0, errorEnvelope{}, nil, c.callErrorText(op, CodeTransport, err.Error())
+		return 0, workflowv1.ErrorEnvelope{}, nil, c.callErrorText(op, CodeTransport, err.Error())
 	}
 	if int64(len(body)) > c.max {
-		return 0, errorEnvelope{}, nil, &CallError{
+		return 0, workflowv1.ErrorEnvelope{}, nil, &CallError{
 			Op:      op,
 			Code:    CodeResponseTooLarge,
 			Message: fmt.Sprintf("response exceeds the %d-byte bound", c.max),
 		}
 	}
 	if httpResp.StatusCode < 200 || httpResp.StatusCode > 299 {
-		var envelope errorEnvelope
+		var envelope workflowv1.ErrorEnvelope
 		_ = json.Unmarshal(body, &envelope)
 		return httpResp.StatusCode, envelope, body, nil
 	}
-	return httpResp.StatusCode, errorEnvelope{}, body, nil
+	return httpResp.StatusCode, workflowv1.ErrorEnvelope{}, body, nil
 }
 
 // callError renders a protocol failure. An unparseable body degrades to the
 // status text rather than failing to produce an error.
-func (c *Client) callError(op string, status int, envelope errorEnvelope) error {
+func (c *Client) callError(op string, status int, envelope workflowv1.ErrorEnvelope) error {
 	code := strings.TrimSpace(envelope.Code)
 	message := envelope.Message
 	if code == "" {

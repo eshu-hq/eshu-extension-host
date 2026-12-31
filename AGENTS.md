@@ -19,7 +19,7 @@ commits and completes. Dark (health-only) by default.
 - Never touch Eshu core internals: no `github.com/eshu-hq/eshu/...`
   imports, no database/graph drivers, no parsers, no cross-collector
   imports. The only external Go surface is
-  `eshu-sdk/{otel,collector,runtimecontract}` plus the OTEL and
+  `eshu-sdk/{otel,collector,runtimecontract,workflowv1}` plus the OTEL and
   Prometheus client APIs (`cmd/extension-host/boundary_test.go` and
   the CI `boundary` lane enforce this; widening needs a deliberate,
   reviewed edit to both).

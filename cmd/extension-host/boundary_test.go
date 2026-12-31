@@ -5,10 +5,10 @@
 // in-tree monorepo or any claim-plane-capable dependency. Postgres, graph,
 // cloud, parser, cross-collector, and JWT libraries would each be a
 // claim-flow or data-plane foothold, so their presence fails the
-// build. The only external surface is the published SDK telemetry
-// stack: eshu-sdk/{otel,collector,runtimecontract} plus the OTEL and
-// Prometheus client APIs those modules expose. Every other dotted
-// import still fails closed.
+// build. The only external surface is the published SDK telemetry and
+// wire-contract stack: eshu-sdk/{otel,collector,runtimecontract,workflowv1}
+// plus the OTEL and Prometheus client APIs those modules expose. Every
+// other dotted import still fails closed.
 package main
 
 import (
@@ -105,8 +105,8 @@ func isStdlibImport(p string) bool {
 const ownModulePrefix = "github.com/eshu-hq/eshu-extension-host/"
 
 // allowedExternalRoots are the only external module roots a source
-// file in this module may import (observability parity): the
-// three published SDK modules the telemetry stack is built on, the
+// file in this module may import: the four published SDK modules
+// (collector, otel, runtimecontract, and stdlib-only workflowv1), the
 // OTEL API/SDK package tree, and the Prometheus client. Transitive
 // dependencies of those modules (gRPC, protobuf, procfs, and friends)
 // may appear in the build closure — the CI boundary lane allowlists
@@ -115,6 +115,7 @@ var allowedExternalRoots = []string{
 	"github.com/eshu-hq/eshu-sdk/collector",
 	"github.com/eshu-hq/eshu-sdk/otel",
 	"github.com/eshu-hq/eshu-sdk/runtimecontract",
+	"github.com/eshu-hq/eshu-sdk/workflowv1",
 	"go.opentelemetry.io/otel",
 	"github.com/prometheus/client_golang",
 }
@@ -189,6 +190,7 @@ func TestOwnModuleAllowlistIsNarrow(t *testing.T) {
 		"github.com/eshu-hq/eshu-sdk/collector",
 		"github.com/eshu-hq/eshu-sdk/otel",
 		"github.com/eshu-hq/eshu-sdk/runtimecontract/telemetrycontract",
+		"github.com/eshu-hq/eshu-sdk/workflowv1",
 		"go.opentelemetry.io/otel",
 		"go.opentelemetry.io/otel/metric",
 		"go.opentelemetry.io/otel/sdk/trace",
@@ -208,7 +210,7 @@ func TestOwnModuleAllowlistIsNarrow(t *testing.T) {
 		"github.com/eshu-hq/eshu-extension-hostile/internal/worker",
 		"github.com/eshu-hq/eshu-extension-host-evil",
 		"github.com/eshu-hq/eshu-sdk/factschema",
-		"github.com/eshu-hq/eshu-sdk/workflowv1",
+		"github.com/eshu-hq/eshu-sdk/workflowv1x",
 		"github.com/eshu-hq/eshu-sdk/collectorx",
 		"github.com/eshu-hq/eshu-collector-aws-cloud/internal/live",
 		"github.com/eshu-hq/eshu-parser/parser",

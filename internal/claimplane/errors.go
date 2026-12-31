@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/eshu-hq/eshu-extension-host/internal/cutovercontract"
+	"github.com/eshu-hq/eshu-sdk/workflowv1"
 )
 
 // ErrGrantDenied reports a refused producer grant at admission. It is the
@@ -49,16 +50,17 @@ func (e *DenyError) Revoked() bool { return e.Reason == ReasonRevoked }
 // expiry at the evaluation clock.
 func (e *DenyError) Expired() bool { return e.Reason == ReasonExpired }
 
-// Protocol codes mirror the workflow.v1 error vocabulary, plus the
-// client-side response_too_large bound (never sent by the server).
+// Protocol codes single-source the workflowv1 error vocabulary, plus the
+// client-side response_too_large, unexpected_status, and transport codes
+// (never sent by the server).
 const (
-	CodeInvalid          = "invalid"
-	CodeNotFound         = "not_found"
-	CodeClaimConflict    = "claim_conflict"
-	CodeStaleFence       = "stale_fence"
-	CodeLeaseExpired     = "lease_expired"
-	CodePaced            = "paced"
-	CodeVersionMismatch  = "version_mismatch"
+	CodeInvalid          = workflowv1.CodeInvalid
+	CodeNotFound         = workflowv1.CodeNotFound
+	CodeClaimConflict    = workflowv1.CodeClaimConflict
+	CodeStaleFence       = workflowv1.CodeStaleFence
+	CodeLeaseExpired     = workflowv1.CodeLeaseExpired
+	CodePaced            = workflowv1.CodePaced
+	CodeVersionMismatch  = workflowv1.CodeVersionMismatch
 	CodeResponseTooLarge = "response_too_large"
 	CodeUnexpectedStatus = "unexpected_status"
 	CodeTransport        = "transport"

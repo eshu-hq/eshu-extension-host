@@ -125,8 +125,8 @@ claims out. This host is a client of it.
 ## Development
 
 Go `1.26.12` (pinned in `go.mod`). The only external modules are the
-published SDK telemetry stack (`eshu-sdk/otel`, `collector`,
-`runtimecontract`) and its OTEL/Prometheus transitives, locked by the
+published SDK contract and telemetry stack (`eshu-sdk/otel`, `collector`,
+`runtimecontract`, `workflowv1`) and its OTEL/Prometheus transitives, locked by the
 import-boundary tests and CI. Run `make ci` for lint, tests, and the
 race suite with its coverage floor.
 
