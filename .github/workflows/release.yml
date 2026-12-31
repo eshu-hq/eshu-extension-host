@@ -2,8 +2,8 @@
 # eshu-hq/eshu#6707).
 #
 # Tags `v[0-9]*` publish `ghcr.io/eshu-hq/eshu-extension-host` images with
-# SLSA provenance, an SPDX SBOM, SBOM attestation, and a Trivy vulnerability
-# gate, then cut a GitHub Release carrying the SBOM. PRs never push: the
+# SLSA provenance, keyless Cosign signature, an SPDX SBOM, SBOM attestation,
+# and a Trivy vulnerability gate, then cut a GitHub Release carrying the SBOM. PRs never push: the
 # `image` lane in ci.yml proves the Dockerfile still builds and serves dark,
 # and this workflow only pushes on tag events. A manual dispatch builds the
 # staged multi-arch tarball without scanning or pushing to prove the
@@ -29,7 +29,8 @@
 #   docker/login-action v4.8.0           8aa5831fb8d48d8f76594c7ddde61ae58019f550
 #   docker/metadata-action v6.2.0        dc802804100637a589fabce1cb79ff13a1411302
 #   docker/build-push-action v7.4.0      c3c9e263c25d99ce0380d002d59b67737d91b0dc
-#   actions/attest-build-provenance v2   e8998f949152b193b063cb0ec769d69d929409be
+#   actions/attest-build-provenance v4.2.2 4d101475d8b20a2381f78447822ac1eab6504dd8
+#   sigstore/cosign-installer v4.1.4     881c63bd87e38389154debd8331404ce7ca8a3ab
 #   actions/attest v4                    1e69f48acb82d1966a394da916b4c1698aa569d6
 #   anchore/sbom-action v0.24.4          dfcb83b97731532d72be422cbc51ee64adb6fd56
 #   aquasecurity/trivy-action 0.36.0     ed142fd0673e97e23eac54620cfb913e5ce36c25
@@ -192,11 +193,25 @@ jobs:
           cache-to: type=gha,mode=max
           platforms: ${{ env.IMAGE_PLATFORMS }}
       - name: Generate artifact attestation
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign Docker image
+        env:
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMAGE_REF}"
+      - name: Verify Docker image signature
+        env:
+          CERTIFICATE_IDENTITY: https://github.com/${{ github.workflow_ref }}
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+        run: |
+          cosign verify "${IMAGE_REF}" \
+            --certificate-identity "${CERTIFICATE_IDENTITY}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
       - name: Prepare SBOM output
         run: mkdir -p dist
       - name: Generate image SBOM
@@ -245,5 +260,5 @@ jobs:
           generate_release_notes: true
           body: |
             Image: `${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.push.outputs.digest }}`
-            Provenance and SBOM attestations are attached to the image in GHCR.
+            Provenance, keyless Cosign signature, and SBOM attestations are attached to the image in GHCR.
             Scan: Trivy HIGH/CRITICAL gate passed on a staged image covering every pushed platform before push.

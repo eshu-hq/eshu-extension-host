@@ -132,7 +132,7 @@ race suite with its coverage floor.
 ## Contributing, security, license
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull
-request. There's no standalone `SECURITY.md` in this repo; report
-vulnerabilities per the org-level
-[SECURITY.md](https://github.com/eshu-hq/.github/blob/main/SECURITY.md).
+request. Report vulnerabilities privately per [SECURITY.md](SECURITY.md)
+(and the org-level
+[security policy](https://github.com/eshu-hq/.github/blob/main/SECURITY.md)).
 The license is MIT; see [LICENSE](LICENSE).

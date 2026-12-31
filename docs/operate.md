@@ -160,7 +160,8 @@ Pushing a `v[0-9]*` tag runs `.github/workflows/release.yml`:
 1. Per-architecture staged builds (`linux/amd64`, `linux/arm64`) and
    Trivy `HIGH`/`CRITICAL` vulnerability gates.
 2. Multi-arch image push to `ghcr.io/eshu-hq/eshu-extension-host` with
-   SLSA build provenance and SPDX SBOM attestations.
+   SLSA build provenance, keyless Cosign signature, and SPDX SBOM
+   attestations.
 3. GitHub Release creation attaching the SPDX SBOM.
 
 Run `make ci` before tagging a release.
@@ -182,8 +183,8 @@ make actionlint  # workflow file lint
 ```
 
 `make ci` requires `golangci-lint` and `actionlint` on `PATH`; CI pins
-its own copies (see [CONTRIBUTING.md](../CONTRIBUTING.md)). There is no
-standalone `SECURITY.md` in this repository; report vulnerabilities per
-the org-level
-[SECURITY.md](https://github.com/eshu-hq/.github/blob/main/SECURITY.md).
+its own copies (see [CONTRIBUTING.md](../CONTRIBUTING.md)). Report
+vulnerabilities privately per [SECURITY.md](../SECURITY.md) (and the
+org-level
+[security policy](https://github.com/eshu-hq/.github/blob/main/SECURITY.md)).
 The license is MIT; see [LICENSE](../LICENSE).
