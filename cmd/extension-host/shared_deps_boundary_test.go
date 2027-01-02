@@ -22,6 +22,9 @@ const (
 	otelExportersImportPrefix   = "go.opentelemetry.io/otel/exporters"
 	otelSDKMetricImportPath     = "go.opentelemetry.io/otel/sdk/metric"
 	otelSDKTraceImportPath      = "go.opentelemetry.io/otel/sdk/trace"
+
+	sharedDepsAllowTreeSitter = false
+	sharedDepsAllowEshuParser = false
 )
 
 type sharedDepsViolationKind int
@@ -48,8 +51,6 @@ func TestSharedDepsBoundary(t *testing.T) {
 	t.Parallel()
 
 	modRoot := sharedDepsModuleRoot(t, 2)
-	allowTreeSitter := false
-	allowEshuParser := false
 
 	otelProviderRatchet := map[string]int{}
 	treeSitterRatchet := map[string]int{}
@@ -92,7 +93,7 @@ func TestSharedDepsBoundary(t *testing.T) {
 		rel = filepath.ToSlash(rel)
 		scanned++
 
-		fileViolations, err := checkSharedDepsSource(rel, src, allowTreeSitter, allowEshuParser)
+		fileViolations, err := checkSharedDepsSource(rel, src, sharedDepsAllowTreeSitter, sharedDepsAllowEshuParser)
 		if err != nil {
 			return err
 		}
@@ -164,12 +165,11 @@ func sharedDepsModuleRoot(t *testing.T, depth int) string {
 func TestSharedDepsBoundaryDetectsSeededViolations(t *testing.T) {
 	t.Parallel()
 
-	allowTreeSitter := false
-	allowEshuParser := false
 	cases := []struct {
 		name      string
 		src       string
 		wantMatch string
+		wantKind  sharedDepsViolationKind
 	}{
 		{
 			name: "allowed_canonical_sdk_and_otel_api",
@@ -193,11 +193,13 @@ var _ = noop.NewTracerProvider()
 			name:      "forbidden_deprecated_apicontract",
 			src:       "package sample\nimport _ \"github.com/eshu-hq/eshu-sdk/apicontract\"\n",
 			wantMatch: "wirecontract/httpwire.EnvelopeMIME",
+			wantKind:  violationAPIContract,
 		},
 		{
 			name:      "forbidden_otel_exporter_import",
 			src:       "package sample\nimport _ \"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc\"\n",
 			wantMatch: "eshu-sdk/otel",
+			wantKind:  violationOTELExporter,
 		},
 		{
 			name: "forbidden_sdkmetric_NewMeterProvider",
@@ -206,6 +208,7 @@ import sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 func f() { _ = sdkmetric.NewMeterProvider() }
 `,
 			wantMatch: "eshu-sdk/otel",
+			wantKind:  violationOTELProvider,
 		},
 		{
 			name: "forbidden_sdktrace_NewTracerProvider_default_alias",
@@ -214,6 +217,7 @@ import "go.opentelemetry.io/otel/sdk/trace"
 func f() { _ = trace.NewTracerProvider() }
 `,
 			wantMatch: "eshu-sdk/otel",
+			wantKind:  violationOTELProvider,
 		},
 		{
 			name: "forbidden_dot_import_otel_sdk_metric",
@@ -222,28 +226,41 @@ import . "go.opentelemetry.io/otel/sdk/metric"
 var _ = NewMeterProvider
 `,
 			wantMatch: "eshu-sdk/otel",
+			wantKind:  violationOTELProvider,
+		},
+		{
+			name: "forbidden_dot_import_otel_sdk_trace",
+			src: `package sample
+import . "go.opentelemetry.io/otel/sdk/trace"
+var _ = NewTracerProvider
+`,
+			wantMatch: "eshu-sdk/otel",
+			wantKind:  violationOTELProvider,
 		},
 		{
 			name:      "forbidden_direct_tree_sitter_import",
 			src:       "package sample\nimport _ \"github.com/tree-sitter/go-tree-sitter\"\n",
 			wantMatch: "eshu-sdk/parsercontract",
+			wantKind:  violationTreeSitter,
 		},
 		{
 			name:      "forbidden_go_sitter_forest_import",
 			src:       "package sample\nimport _ \"github.com/alexaandru/go-sitter-forest/sql\"\n",
 			wantMatch: "eshu-sdk/parsercontract",
+			wantKind:  violationTreeSitter,
 		},
 		{
 			name:      "forbidden_cgo_eshu_parser_in_pure_go_repo",
 			src:       "package sample\nimport _ \"github.com/eshu-hq/eshu-parser\"\n",
 			wantMatch: "eshu-sdk/parsercontract",
+			wantKind:  violationEshuParser,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := checkSharedDepsSource("seeded.go", []byte(tc.src), allowTreeSitter, allowEshuParser)
+			got, err := checkSharedDepsSource("seeded.go", []byte(tc.src), sharedDepsAllowTreeSitter, sharedDepsAllowEshuParser)
 			if err != nil {
 				t.Fatalf("checkSharedDepsSource error: %v", err)
 			}
@@ -253,13 +270,14 @@ var _ = NewMeterProvider
 				}
 				return
 			}
-			var msgs []string
-			for _, v := range got {
-				msgs = append(msgs, v.msg)
+			if len(got) != 1 {
+				t.Fatalf("expected exactly 1 violation (kind=%d), got %d: %v", tc.wantKind, len(got), got)
 			}
-			joined := strings.Join(msgs, "\n")
-			if !strings.Contains(joined, tc.wantMatch) {
-				t.Fatalf("expected violation containing %q, got %q", tc.wantMatch, joined)
+			if got[0].kind != tc.wantKind {
+				t.Fatalf("expected violation kind %d, got %d (%s)", tc.wantKind, got[0].kind, got[0].msg)
+			}
+			if !strings.Contains(got[0].msg, tc.wantMatch) {
+				t.Fatalf("expected violation containing %q, got %q", tc.wantMatch, got[0].msg)
 			}
 		})
 	}
@@ -331,7 +349,7 @@ func checkSharedDepsSource(rel string, src []byte, allowTreeSitter, allowEshuPar
 				metricAliases["metric"] = true
 			case ".":
 				violations = append(violations, sharedDepsViolation{
-					kind: violationOTELExporter,
+					kind: violationOTELProvider,
 					msg: fmt.Sprintf(
 						"%s:%d: forbidden dot-import of %q; use github.com/eshu-hq/eshu-sdk/otel.{BootstrapService,BootstrapCollector} instead",
 						rel, line, importPath,
@@ -347,7 +365,7 @@ func checkSharedDepsSource(rel string, src []byte, allowTreeSitter, allowEshuPar
 				traceAliases["trace"] = true
 			case ".":
 				violations = append(violations, sharedDepsViolation{
-					kind: violationOTELExporter,
+					kind: violationOTELProvider,
 					msg: fmt.Sprintf(
 						"%s:%d: forbidden dot-import of %q; use github.com/eshu-hq/eshu-sdk/otel.{BootstrapService,BootstrapCollector} instead",
 						rel, line, importPath,
