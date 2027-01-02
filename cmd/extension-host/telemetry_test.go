@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +17,44 @@ import (
 	"github.com/eshu-hq/eshu-extension-host/internal/hosttelemetry"
 	"github.com/eshu-hq/eshu-extension-host/internal/worker"
 	"github.com/eshu-hq/eshu-sdk/collector"
+	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 )
+
+type failingMetricsCollector struct {
+	err error
+}
+
+func (c failingMetricsCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- prometheus.NewDesc("extension_host_test_failing_collector", "always fails gather", nil, nil)
+}
+
+func (c failingMetricsCollector) Collect(ch chan<- prometheus.Metric) {
+	ch <- prometheus.NewInvalidMetric(
+		prometheus.NewDesc("extension_host_test_failing_collector", "always fails gather", nil, nil),
+		c.err,
+	)
+}
+
+func hasMetricLine(body, prefix string, mustContain ...string) bool {
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(line, prefix) {
+			continue
+		}
+		matched := true
+		for _, sub := range mustContain {
+			if !strings.Contains(line, sub) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
 
 func TestBootstrapTelemetryServesParityMetrics(t *testing.T) {
 	telem, err := bootstrapTelemetry(context.Background(), io.Discard, "test-version", false, time.Now())
@@ -37,6 +75,9 @@ func TestBootstrapTelemetryServesParityMetrics(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
 	rec := httptest.NewRecorder()
 	telem.metricsHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/metrics status = %d, want 200", rec.Code)
+	}
 	body := rec.Body.String()
 	for _, want := range []string{
 		`extension_host_build_info{`,
@@ -49,6 +90,8 @@ func TestBootstrapTelemetryServesParityMetrics(t *testing.T) {
 		"eshu_dp_component_extension_reported_warnings",
 		"eshu_dp_component_extension_source_latency_seconds",
 		"eshu_dp_component_extension_retry_after_seconds",
+		"eshu_dp_gomemlimit_bytes{",
+		"eshu_dp_metrics_gather_errors_total{",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("/metrics lacks %q\nbody:\n%s", want, body)
@@ -56,6 +99,125 @@ func TestBootstrapTelemetryServesParityMetrics(t *testing.T) {
 	}
 	if !strings.Contains(body, `extension_host_build_info{version="test-version"} 1`) {
 		t.Errorf("/metrics build info sample drifted:\n%s", body)
+	}
+	if !hasMetricLine(body, "eshu_dp_gomemlimit_bytes{", `service_name="extension-host"`, `service_namespace="eshu"`) {
+		t.Errorf("/metrics lacks eshu_dp_gomemlimit_bytes with service labels:\n%s", body)
+	}
+	if !hasMetricLine(body, "eshu_dp_metrics_gather_errors_total{", `service_name="extension-host"`, `service_namespace="eshu"`, "} 0") {
+		t.Errorf("/metrics lacks zero-initialized eshu_dp_metrics_gather_errors_total:\n%s", body)
+	}
+}
+
+func TestBootstrapTelemetryIsolatesGatherErrors(t *testing.T) {
+	var logBuf lockedBuffer
+	telem, err := bootstrapTelemetry(context.Background(), &logBuf, "test-version", false, time.Now())
+	if err != nil {
+		t.Fatalf("bootstrapTelemetry: %v", err)
+	}
+	defer telem.shutdown(context.Background())
+
+	telem.recorder.RecordResult(context.Background(), hosttelemetry.ResultObservation{
+		CollectorKind: "aws", State: "complete",
+	})
+	if err := telem.runtime.Registry.Register(failingMetricsCollector{
+		err: errors.New("synthetic gather failure"),
+	}); err != nil {
+		t.Fatalf("Register failing collector: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	telem.metricsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/metrics status = %d, want 200 under ContinueOnError\nbody:\n%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`extension_host_build_info{version="test-version"} 1`,
+		"extension_host_claims_enabled 0",
+		"eshu_dp_component_extension_results",
+		"eshu_dp_gomemlimit_bytes{",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/metrics dropped healthy family %q on gather error\nbody:\n%s", want, body)
+		}
+	}
+
+	var entry map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(logBuf.String())), &entry); err != nil {
+		t.Fatalf("unmarshal gather error log: %v\nraw: %q", err, logBuf.String())
+	}
+	if entry["event_name"] != "telemetry.metrics.gather_failed" {
+		t.Errorf("log event_name = %v, want telemetry.metrics.gather_failed", entry["event_name"])
+	}
+	if entry["error_count"] != float64(1) {
+		t.Errorf("log error_count = %v, want 1", entry["error_count"])
+	}
+	if errText, _ := entry["error"].(string); !strings.Contains(errText, "synthetic gather failure") {
+		t.Errorf("log error = %q, want synthetic gather failure", errText)
+	}
+
+	rec2 := httptest.NewRecorder()
+	telem.metricsHandler().ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("second /metrics status = %d, want 200", rec2.Code)
+	}
+	if !hasMetricLine(rec2.Body.String(), "eshu_dp_metrics_gather_errors_total{", `service_name="extension-host"`, `service_namespace="eshu"`, "} 1") {
+		t.Errorf("second /metrics scrape missing incremented gather error counter:\n%s", rec2.Body.String())
+	}
+}
+
+func TestBootstrapTelemetryStripsReservedResourceLabels(t *testing.T) {
+	telem, err := bootstrapTelemetry(context.Background(), io.Discard, "test-version", false, time.Now())
+	if err != nil {
+		t.Fatalf("bootstrapTelemetry: %v", err)
+	}
+	defer telem.shutdown(context.Background())
+
+	meter := telem.runtime.Meter("extension-host/collision-test")
+	counter, err := meter.Int64Counter("extension_host_collision_probe_total")
+	if err != nil {
+		t.Fatalf("Int64Counter: %v", err)
+	}
+	hist, err := meter.Float64Histogram(
+		"extension_host_collision_probe_seconds",
+		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(0.1, 1),
+	)
+	if err != nil {
+		t.Fatalf("Float64Histogram: %v", err)
+	}
+
+	ctx := context.Background()
+	for _, key := range []string{"service.name", "service_name", "service.namespace", "service_namespace", "service-name"} {
+		counter.Add(ctx, 1, metric.WithAttributes(
+			attribute.String("op", "probe"),
+			attribute.String(key, "caller-override"),
+		))
+		hist.Record(ctx, 0.2, metric.WithAttributes(
+			attribute.String("op", "probe"),
+			attribute.String(key, "caller-override"),
+		))
+	}
+
+	rec := httptest.NewRecorder()
+	telem.metricsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/metrics status = %d, want 200\nbody:\n%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !hasMetricLine(body, "extension_host_collision_probe_total{", `op="probe"`, `service_name="extension-host"`, `service_namespace="eshu"`, "} 5") {
+		t.Errorf("/metrics missing collapsed counter series:\n%s", body)
+	}
+	if strings.Contains(body, "caller-override") {
+		t.Errorf("/metrics leaked shadowed resource attribute:\n%s", body)
+	}
+	for _, wantBound := range []string{`le="0.1"`, `le="1"`} {
+		if !strings.Contains(body, wantBound) {
+			t.Errorf("/metrics missing explicit histogram bucket %s:\n%s", wantBound, body)
+		}
+	}
+	if !hasMetricLine(body, "eshu_dp_metrics_gather_errors_total{", `service_name="extension-host"`, `service_namespace="eshu"`, "} 0") {
+		t.Errorf("/metrics recorded gather error during collision view test:\n%s", body)
 	}
 }
 
