@@ -124,7 +124,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: eshu-hq/.github/.github/workflows/go-collector-ci.yml@343f038577d14aee2ea588ee4b85827cc0467a9c # v3
+    uses: eshu-hq/.github/.github/workflows/go-collector-ci.yml@bff7206d96a8ae767abc73cdcd74333ad27fd7d7 # v3
     with:
       module: extension-host
       go-version-file: go.mod
