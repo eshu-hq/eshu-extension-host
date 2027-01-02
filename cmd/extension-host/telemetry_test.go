@@ -38,8 +38,15 @@ func (c failingMetricsCollector) Collect(ch chan<- prometheus.Metric) {
 }
 
 func hasMetricLine(body, prefix string, mustContain ...string) bool {
+	return hasMetricLineWithValue(body, prefix, "", mustContain...)
+}
+
+func hasMetricLineWithValue(body, prefix, wantValue string, mustContain ...string) bool {
 	for _, line := range strings.Split(body, "\n") {
 		if !strings.HasPrefix(line, prefix) {
+			continue
+		}
+		if wantValue != "" && !strings.HasSuffix(line, "} "+wantValue) {
 			continue
 		}
 		matched := true
@@ -103,7 +110,7 @@ func TestBootstrapTelemetryServesParityMetrics(t *testing.T) {
 	if !hasMetricLine(body, "eshu_dp_gomemlimit_bytes{", `service_name="extension-host"`, `service_namespace="eshu"`) {
 		t.Errorf("/metrics lacks eshu_dp_gomemlimit_bytes with service labels:\n%s", body)
 	}
-	if !hasMetricLine(body, "eshu_dp_metrics_gather_errors_total{", `service_name="extension-host"`, `service_namespace="eshu"`, "} 0") {
+	if !hasMetricLineWithValue(body, "eshu_dp_metrics_gather_errors_total{", "0", `service_name="extension-host"`, `service_namespace="eshu"`) {
 		t.Errorf("/metrics lacks zero-initialized eshu_dp_metrics_gather_errors_total:\n%s", body)
 	}
 }
@@ -161,7 +168,7 @@ func TestBootstrapTelemetryIsolatesGatherErrors(t *testing.T) {
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("second /metrics status = %d, want 200", rec2.Code)
 	}
-	if !hasMetricLine(rec2.Body.String(), "eshu_dp_metrics_gather_errors_total{", `service_name="extension-host"`, `service_namespace="eshu"`, "} 1") {
+	if !hasMetricLineWithValue(rec2.Body.String(), "eshu_dp_metrics_gather_errors_total{", "1", `service_name="extension-host"`, `service_namespace="eshu"`) {
 		t.Errorf("second /metrics scrape missing incremented gather error counter:\n%s", rec2.Body.String())
 	}
 }
@@ -205,18 +212,22 @@ func TestBootstrapTelemetryStripsReservedResourceLabels(t *testing.T) {
 		t.Fatalf("/metrics status = %d, want 200\nbody:\n%s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	if !hasMetricLine(body, "extension_host_collision_probe_total{", `op="probe"`, `service_name="extension-host"`, `service_namespace="eshu"`, "} 5") {
+	if !hasMetricLineWithValue(body, "extension_host_collision_probe_total{", "5", `op="probe"`, `service_name="extension-host"`, `service_namespace="eshu"`) {
 		t.Errorf("/metrics missing collapsed counter series:\n%s", body)
 	}
 	if strings.Contains(body, "caller-override") {
 		t.Errorf("/metrics leaked shadowed resource attribute:\n%s", body)
 	}
-	for _, wantBound := range []string{`le="0.1"`, `le="1"`} {
-		if !hasMetricLine(body, "extension_host_collision_probe_seconds_bucket{", `op="probe"`, wantBound) {
-			t.Errorf("/metrics missing explicit histogram bucket %s:\n%s", wantBound, body)
-		}
+	if !hasMetricLineWithValue(body, "extension_host_collision_probe_seconds_bucket{", "0", `op="probe"`, `le="0.1"`) {
+		t.Errorf("/metrics missing explicit histogram bucket le=\"0.1\" with count 0:\n%s", body)
 	}
-	if !hasMetricLine(body, "eshu_dp_metrics_gather_errors_total{", `service_name="extension-host"`, `service_namespace="eshu"`, "} 0") {
+	if !hasMetricLineWithValue(body, "extension_host_collision_probe_seconds_bucket{", "5", `op="probe"`, `le="1"`) {
+		t.Errorf("/metrics missing explicit histogram bucket le=\"1\" with count 5:\n%s", body)
+	}
+	if !hasMetricLineWithValue(body, "extension_host_collision_probe_seconds_count{", "5", `op="probe"`, `service_name="extension-host"`, `service_namespace="eshu"`) {
+		t.Errorf("/metrics missing collapsed histogram count = 5:\n%s", body)
+	}
+	if !hasMetricLineWithValue(body, "eshu_dp_metrics_gather_errors_total{", "0", `service_name="extension-host"`, `service_namespace="eshu"`) {
 		t.Errorf("/metrics recorded gather error during collision view test:\n%s", body)
 	}
 }
@@ -290,7 +301,7 @@ func TestForgedReplayCannotBreakMetricsScrape(t *testing.T) {
 		!strings.Contains(body, `reason="reserved_name"`) {
 		t.Errorf("/metrics lacks observable replay drop counter with reason label:\n%s", body)
 	}
-	if !hasMetricLine(body, "eshu_dp_metrics_gather_errors_total{", `service_name="extension-host"`, `service_namespace="eshu"`, "} 0") {
+	if !hasMetricLineWithValue(body, "eshu_dp_metrics_gather_errors_total{", "0", `service_name="extension-host"`, `service_namespace="eshu"`) {
 		t.Errorf("/metrics gather errors counter was forged or triggered gather failure:\n%s", body)
 	}
 }
