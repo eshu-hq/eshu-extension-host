@@ -2,7 +2,7 @@
 
 The extension host emits the same observability surface as Eshu
 core's built-in component-extension host, via
-`github.com/eshu-hq/eshu-sdk/otel` `BootstrapService`
+`github.com/eshu-hq/eshu-sdk/otel` (`v0.2.0`) `BootstrapService`
 (`service_name="extension-host"`, `service_namespace="eshu"`).
 Extracted collectors emit no telemetry of their own, so this page is
 how an operator sees a collector at all: cumulative metrics on
@@ -13,11 +13,12 @@ collector process.
 ## Metrics
 
 `GET /metrics` serves the runtime's private Prometheus registry:
-the three host gauges, the six core-parity component-extension
-instruments plus the replay-drops counter, Go/process runtime
-collectors, `target_info`, and any replayed satellite series
-(see below). Every OTEL-derived series
-also carries `service_name="extension-host"`,
+the three host gauges, the `eshu-sdk/otel` `v0.2.0` runtime signals
+(`eshu_dp_gomemlimit_bytes` and `eshu_dp_metrics_gather_errors_total`),
+the six core-parity component-extension instruments plus the
+replay-drops counter, Go/process runtime collectors, `target_info`,
+and any replayed satellite series (see below). Every OTEL-derived
+series also carries `service_name="extension-host"`,
 `service_namespace="eshu"`, and `otel_scope_*` labels.
 
 ### Host gauges (pre-existing contract, unchanged)
@@ -27,6 +28,33 @@ also carries `service_name="extension-host"`,
 | `extension_host_build_info` | gauge | `version` | Stamped build version; always `1` |
 | `extension_host_claims_enabled` | gauge | — | `0` dark (default), `1` claiming |
 | `extension_host_uptime_seconds` | gauge | — | Seconds since process start |
+
+### Runtime signals (from `eshu-sdk/otel` `v0.2.0`)
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `eshu_dp_gomemlimit_bytes` | gauge | — | Effective Go runtime soft memory limit (`GOMEMLIMIT`) in bytes (`0` when unset), read live from `runtime/debug.SetMemoryLimit(-1)` on each scrape |
+| `eshu_dp_metrics_gather_errors_total` | counter | — | Metric series dropped because `/metrics` could not gather or encode them; zero-initialized at bootstrap so the first failure produces an observable `increase()` |
+
+Two scrape protections come from `eshu-sdk/otel` `v0.2.0` by default:
+
+- **Partial-scrape isolation (`ContinueOnError`):** `/metrics` uses
+  `promhttp.ContinueOnError`, so a failing collector or broken series
+  never fails the whole scrape with HTTP 500. Healthy metric families
+  still serve with HTTP 200, `eshu_dp_metrics_gather_errors_total`
+  increments by the failing series count, and a structured error log
+  (`event_name="telemetry.metrics.gather_failed"`, rate-limited to
+  once per 5 minutes per distinct error text and UTF-8 truncated at
+  2048 bytes) records the failure.
+- **Reserved resource-label collision view:** the shared
+  `MeterProvider` attaches a view that strips any point-level
+  attribute whose Prometheus-sanitized name would collide with
+  `service_name` or `service_namespace` (including dotted,
+  hyphenated, slash, or repeated-punctuation forms) before
+  aggregation, without overriding explicit histogram bucket
+  boundaries. The resource constant labels
+  (`service_name="extension-host"`, `service_namespace="eshu"`) stay
+  authoritative on every OTEL-derived series.
 
 ### Component-extension family (parity with core)
 
@@ -76,12 +104,14 @@ with the SDK validator, then replays it cumulatively onto its meter:
   a verdict page (retryable/terminal with no facts), which reports
   only its own delta, mirroring the stderr-figure rule.
 - Host-owned namespaces (`eshu_dp_component_extension_*` —
-  including the replay-drops counter itself — `extension_host_*`,
-  Go/process/Prometheus runtime families) may not be replayed: a
-  satellite series there could collide with a host instrument on the
-  shared registry or forge parity values, so it is dropped whole.
-  The check runs on the dot-normalized name, so
-  `eshu.dp.component.extension.*` and `extension.host.*` spellings
+  including the replay-drops counter itself —
+  `eshu_dp_gomemlimit*`, `eshu_dp_metrics_gather_errors*`,
+  `extension_host_*`, Go/process/Prometheus runtime families) may
+  not be replayed: a satellite series there could collide with a
+  host instrument on the shared registry or forge parity values, so
+  it is dropped whole. The check runs on the dot-normalized name, so
+  `eshu.dp.component.extension.*`, `eshu.dp.gomemlimit*`,
+  `eshu.dp.metrics.gather.errors*`, and `extension.host.*` spellings
   cannot bypass it. A normalized name replayed as one kind (counter
   vs histogram, regardless of unit) drops later deltas of the other
   kind, and a later delta whose histogram bounds differ from the
@@ -148,9 +178,15 @@ Propagation is W3C Trace Context + Baggage end to end:
   withheld unless explicitly configured, and host credential scrubbing
   (GitHub App material) always applies first.
 
-When `OTEL_EXPORTER_OTLP_ENDPOINT` is unset, no OTLP exporter is
+When `OTEL_EXPORTER_OTLP_ENDPOINT` (and
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) are unset, no OTLP exporter is
 configured: spans still propagate, metrics stay scrape-only, and the
-host pays no exporter overhead.
+host pays no exporter overhead. `BootstrapService` also configures
+`sdktrace.WithoutPanicRecording()` on the tracer provider so panics
+are not recorded onto span events, silences OpenTelemetry's default
+plain-text `logr` output on stderr, and routes SDK background errors
+to sanitized structured `WARN` logs
+(`event_name="telemetry.otel.sdk_error"`).
 
 ## Logs
 
@@ -180,7 +216,13 @@ Every claim emits exactly one `component extension result` line
 Host startup/serve lines keep their existing `event_name` values
 (`runtime.startup.ready`, `runtime.startup.failed`,
 `runtime.serve.failed`, `runtime.dryrun.compare`,
-`runtime.claim.failed`) on the same canonical envelope. Failure
+`runtime.claim.failed`) on the same canonical envelope. The
+`eshu-sdk/otel` `v0.2.0` runtime emits two additional events on the
+same logger: `telemetry.metrics.gather_failed` (`ERROR`, rate-limited
+to once per 5 minutes per distinct error text) when `/metrics`
+isolates a gather or encode error, and `telemetry.otel.sdk_error`
+(`WARN`, with URLs, credentials, addresses, and hostnames redacted)
+when the OpenTelemetry SDK reports a background error. Failure
 excerpts stay secret-redacted before logging.
 
 ### Stderr timing relay (numeric allowlists only)
@@ -225,12 +267,15 @@ claims.
 
 | Variable | Effect |
 |---|---|
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Enables OTLP trace/metric export; unset means scrape-only. This is the only endpoint variable `eshu-sdk/otel@v0.1.0` reads — there are no per-signal endpoint variables |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Enables OTLP trace and metric export; unset means scrape-only |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Trace-only endpoint override (takes precedence over `OTEL_EXPORTER_OTLP_ENDPOINT` for traces, keeping an explicit URL path) |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` or `http/protobuf` |
+| `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | Trace-only protocol override (`grpc` or `http/protobuf`) |
 | `OTEL_EXPORTER_OTLP_INSECURE` | Plaintext OTLP for bare `host:port` endpoints |
+| `OTEL_EXPORTER_OTLP_TRACES_INSECURE` | Trace-only plaintext override for bare `host:port` endpoints |
 | `OTEL_EXPORTER_OTLP_HEADERS` | Headers for the underlying OTLP exporters. The host does not read it to choose an endpoint, and it is withheld from children unless explicitly configured (see above) |
 | `TRACEPARENT` / `TRACESTATE` (host env) | Not inherited by children; every claim span mints fresh values per claim |
 
 The service name and namespace are fixed by `BootstrapService`
 (`extension-host` / `eshu`); `OTEL_SERVICE_NAME` and other resource
-environment variables are not read by `eshu-sdk/otel@v0.1.0`.
+environment variables are not read by `eshu-sdk/otel@v0.2.0`.

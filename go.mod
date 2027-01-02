@@ -3,9 +3,9 @@ module github.com/eshu-hq/eshu-extension-host
 go 1.26.12
 
 require (
-	github.com/eshu-hq/eshu-sdk/collector v0.6.1
-	github.com/eshu-hq/eshu-sdk/otel v0.1.0
-	github.com/eshu-hq/eshu-sdk/runtimecontract v0.6.1
+	github.com/eshu-hq/eshu-sdk/collector v0.7.0
+	github.com/eshu-hq/eshu-sdk/otel v0.2.0
+	github.com/eshu-hq/eshu-sdk/runtimecontract v0.8.0
 	github.com/eshu-hq/eshu-sdk/workflowv1 v0.1.1
 	github.com/prometheus/client_golang v1.25.0
 	go.opentelemetry.io/otel v1.48.0

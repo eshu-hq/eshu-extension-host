@@ -39,23 +39,33 @@ func dropReasonTotal(t *testing.T, rm metricdata.ResourceMetrics, reason string)
 func TestReplayReservedDotNormalizedNamesDrop(t *testing.T) {
 	t.Parallel()
 	rec, collect := collectForTest(t)
-	delta := &collector.Telemetry{Counters: []collector.CounterDelta{
-		{Name: "eshu.dp.component.extension.results.total", Value: 1},
-		{Name: "extension.host.claims.enabled", Value: 1},
-		{Name: "eshu.dp.component.extension.telemetry.replay.drops.total", Value: 1},
-		{Name: "eshu_dp_component_extension_telemetry_replay_drops_total", Value: 1},
-	}}
+	delta := &collector.Telemetry{
+		Counters: []collector.CounterDelta{
+			{Name: "eshu.dp.component.extension.results.total", Value: 1},
+			{Name: "extension.host.claims.enabled", Value: 1},
+			{Name: "eshu.dp.component.extension.telemetry.replay.drops.total", Value: 1},
+			{Name: "eshu_dp_component_extension_telemetry_replay_drops_total", Value: 1},
+			{Name: "eshu_dp_metrics_gather_errors_total", Value: 5},
+			{Name: "eshu.dp.metrics.gather.errors", Value: 5},
+			{Name: "eshu_dp_gomemlimit_bytes", Value: 1},
+			{Name: "eshu.dp.gomemlimit", Unit: "By", Value: 1},
+		},
+		Histograms: []collector.HistogramDelta{{
+			Name: "eshu_dp_gomemlimit_bytes", Unit: "By",
+			Bounds: []float64{1}, BucketCounts: []uint64{1, 0}, Count: 1, Sum: 1,
+		}},
+	}
 	if err := rec.ReplayTelemetry(context.Background(), delta); err != nil {
 		t.Fatalf("ReplayTelemetry: %v", err)
 	}
-	if got := rec.DroppedReplaySeries(); got != 4 {
-		t.Fatalf("dropped = %d, want 4 dot-normalized reserved", got)
+	if got := rec.DroppedReplaySeries(); got != 9 {
+		t.Fatalf("dropped = %d, want 9 dot-normalized reserved", got)
 	}
 	if got := replaySeriesLen(rec); got != 0 {
 		t.Fatalf("replaySeries len = %d, want 0 (no slot leakage)", got)
 	}
-	if got := dropReasonTotal(t, collect(), "reserved_name"); got != 4 {
-		t.Fatalf("reserved_name drop metric = %d, want 4", got)
+	if got := dropReasonTotal(t, collect(), "reserved_name"); got != 9 {
+		t.Fatalf("reserved_name drop metric = %d, want 9", got)
 	}
 }
 

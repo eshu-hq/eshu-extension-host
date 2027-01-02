@@ -180,9 +180,9 @@ jobs:
       boundary-command: |
         set -euo pipefail
         mods="$(go list -m all)"
-        grep -qx 'github.com/eshu-hq/eshu-sdk/otel v0.1.0' <<<"$mods"
-        grep -qx 'github.com/eshu-hq/eshu-sdk/collector v0.6.1' <<<"$mods"
-        grep -qx 'github.com/eshu-hq/eshu-sdk/runtimecontract v0.6.1' <<<"$mods"
+        grep -qx 'github.com/eshu-hq/eshu-sdk/otel v0.2.0' <<<"$mods"
+        grep -qx 'github.com/eshu-hq/eshu-sdk/collector v0.7.0' <<<"$mods"
+        grep -qx 'github.com/eshu-hq/eshu-sdk/runtimecontract v0.8.0' <<<"$mods"
         grep -qx 'github.com/eshu-hq/eshu-sdk/workflowv1 v0.1.1' <<<"$mods"
         deps="$(go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./... | sed '/^$/d' | sort -u)"
         if grep -Eq '^github\.com/eshu-hq/eshu(/|$)|^github\.com/eshu-hq/eshu-(collector|parser|workflow|api|mcp|console)|^github\.com/jackc/|^github\.com/neo4j/|aws-sdk-go|golang-jwt|^github\.com/lib/pq|^go\.mongodb\.org/' <<<"$deps"; then

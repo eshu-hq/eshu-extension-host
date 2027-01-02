@@ -12,9 +12,12 @@
 package main
 
 import (
+	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -238,16 +241,195 @@ func TestModuleImportsAreAllowlisted(t *testing.T) {
 	// the lint-lane `go list -m` check first; this test is the second
 	// lock on the same door.)
 	fset := token.NewFileSet()
-	for _, path := range moduleGoFiles(t) {
-		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+	for _, filePath := range moduleGoFiles(t) {
+		f, err := parser.ParseFile(fset, filePath, nil, parser.ImportsOnly)
 		if err != nil {
-			t.Fatalf("parse %s: %v", path, err)
+			t.Fatalf("parse %s: %v", filePath, err)
 		}
 		for _, imp := range f.Imports {
 			p := strings.Trim(imp.Path.Value, `"`)
 			if !isAllowedModuleImport(p) {
-				t.Errorf("%s imports disallowed %q", path, p)
+				t.Errorf("%s imports disallowed %q", filePath, p)
 			}
 		}
+	}
+}
+
+const (
+	otelExportersImportRoot = "go.opentelemetry.io/otel/exporters"
+	otelSDKTraceImport      = "go.opentelemetry.io/otel/sdk/trace"
+	otelSDKMetricImport     = "go.opentelemetry.io/otel/sdk/metric"
+)
+
+// otelSDKBoundaryViolations reports direct OTEL exporter imports and
+// direct sdktrace.NewTracerProvider / sdkmetric.NewMeterProvider
+// references in a single parsed non-test Go source file. Production
+// telemetry setup must go exclusively through eshu-sdk/otel.
+func otelSDKBoundaryViolations(fset *token.FileSet, filePath string, f *ast.File) []string {
+	var violations []string
+	traceAliases := map[string]bool{}
+	metricAliases := map[string]bool{}
+	var traceDot, metricDot bool
+
+	for _, imp := range f.Imports {
+		importPath := strings.Trim(imp.Path.Value, `"`)
+		if hasModuleRoot(importPath, otelExportersImportRoot) {
+			pos := fset.Position(imp.Pos())
+			violations = append(violations, fmt.Sprintf("%s:%d: forbidden non-test import %q (route exporters through eshu-sdk/otel)", filePath, pos.Line, importPath))
+			continue
+		}
+		localName := path.Base(importPath)
+		if imp.Name != nil {
+			localName = imp.Name.Name
+		}
+		switch importPath {
+		case otelSDKTraceImport:
+			if localName == "." {
+				traceDot = true
+			} else if localName != "_" {
+				traceAliases[localName] = true
+			}
+		case otelSDKMetricImport:
+			if localName == "." {
+				metricDot = true
+			} else if localName != "_" {
+				metricAliases[localName] = true
+			}
+		}
+	}
+
+	if len(traceAliases) == 0 && len(metricAliases) == 0 && !traceDot && !metricDot {
+		return violations
+	}
+
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.SelectorExpr:
+			ident, ok := node.X.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			if traceAliases[ident.Name] && node.Sel.Name == "NewTracerProvider" {
+				pos := fset.Position(node.Pos())
+				violations = append(violations, fmt.Sprintf("%s:%d: direct %s.NewTracerProvider construction forbidden in non-test code (use eshu-sdk/otel)", filePath, pos.Line, ident.Name))
+			}
+			if metricAliases[ident.Name] && node.Sel.Name == "NewMeterProvider" {
+				pos := fset.Position(node.Pos())
+				violations = append(violations, fmt.Sprintf("%s:%d: direct %s.NewMeterProvider construction forbidden in non-test code (use eshu-sdk/otel)", filePath, pos.Line, ident.Name))
+			}
+		case *ast.Ident:
+			if traceDot && node.Name == "NewTracerProvider" {
+				pos := fset.Position(node.Pos())
+				violations = append(violations, fmt.Sprintf("%s:%d: direct NewTracerProvider construction via dot-import forbidden in non-test code (use eshu-sdk/otel)", filePath, pos.Line))
+			}
+			if metricDot && node.Name == "NewMeterProvider" {
+				pos := fset.Position(node.Pos())
+				violations = append(violations, fmt.Sprintf("%s:%d: direct NewMeterProvider construction via dot-import forbidden in non-test code (use eshu-sdk/otel)", filePath, pos.Line))
+			}
+		}
+		return true
+	})
+
+	return violations
+}
+
+func TestImportBoundaryRejectsDirectOTELSDKAndExporters(t *testing.T) {
+	fset := token.NewFileSet()
+	checked := 0
+	for _, filePath := range moduleGoFiles(t) {
+		if strings.HasSuffix(filePath, "_test.go") {
+			continue
+		}
+		checked++
+		f, err := parser.ParseFile(fset, filePath, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", filePath, err)
+		}
+		for _, v := range otelSDKBoundaryViolations(fset, filePath, f) {
+			t.Error(v)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("expected at least one non-test Go file under module root")
+	}
+}
+
+func TestImportBoundaryOTELGuardDetectsViolations(t *testing.T) {
+	t.Parallel()
+
+	badCases := map[string]string{
+		"prometheus_exporter_import": `package p
+import _ "go.opentelemetry.io/otel/exporters/prometheus"
+`,
+		"otlp_exporter_import": `package p
+import "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
+var _ = otlptracegrpc.New
+`,
+		"aliased_tracer_provider": `package p
+import sdktrace "go.opentelemetry.io/otel/sdk/trace"
+func f() { _ = sdktrace.NewTracerProvider() }
+`,
+		"default_tracer_provider": `package p
+import "go.opentelemetry.io/otel/sdk/trace"
+func f() { _ = trace.NewTracerProvider() }
+`,
+		"aliased_meter_provider": `package p
+import sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+func f() { _ = sdkmetric.NewMeterProvider() }
+`,
+		"default_meter_provider": `package p
+import "go.opentelemetry.io/otel/sdk/metric"
+func f() { _ = metric.NewMeterProvider() }
+`,
+		"dot_import_providers": `package p
+import . "go.opentelemetry.io/otel/sdk/trace"
+import . "go.opentelemetry.io/otel/sdk/metric"
+func f() { _ = NewTracerProvider(); _ = NewMeterProvider() }
+`,
+	}
+	for name, src := range badCases {
+		t.Run("rejects_"+name, func(t *testing.T) {
+			t.Parallel()
+			fset := token.NewFileSet()
+			f, err := parser.ParseFile(fset, name+".go", src, 0)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if got := otelSDKBoundaryViolations(fset, name+".go", f); len(got) == 0 {
+				t.Fatalf("otelSDKBoundaryViolations(%s) = empty, want violation", name)
+			}
+		})
+	}
+
+	goodCases := map[string]string{
+		"eshu_sdk_otel_bootstrap": `package p
+import sdkotel "github.com/eshu-hq/eshu-sdk/otel"
+var _ = sdkotel.BootstrapService
+`,
+		"otel_api_only": `package p
+import (
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+)
+var _ metric.Meter
+var _ trace.Tracer
+`,
+		"unrelated_helper_name": `package p
+func NewTracerProvider() {}
+func f() { NewTracerProvider() }
+`,
+	}
+	for name, src := range goodCases {
+		t.Run("allows_"+name, func(t *testing.T) {
+			t.Parallel()
+			fset := token.NewFileSet()
+			f, err := parser.ParseFile(fset, name+".go", src, 0)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if got := otelSDKBoundaryViolations(fset, name+".go", f); len(got) > 0 {
+				t.Fatalf("otelSDKBoundaryViolations(%s) = %v, want none", name, got)
+			}
+		})
 	}
 }
