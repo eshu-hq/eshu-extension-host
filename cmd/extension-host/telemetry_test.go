@@ -212,7 +212,7 @@ func TestBootstrapTelemetryStripsReservedResourceLabels(t *testing.T) {
 		t.Errorf("/metrics leaked shadowed resource attribute:\n%s", body)
 	}
 	for _, wantBound := range []string{`le="0.1"`, `le="1"`} {
-		if !strings.Contains(body, wantBound) {
+		if !hasMetricLine(body, "extension_host_collision_probe_seconds_bucket{", `op="probe"`, wantBound) {
 			t.Errorf("/metrics missing explicit histogram bucket %s:\n%s", wantBound, body)
 		}
 	}
@@ -262,9 +262,17 @@ func TestForgedReplayCannotBreakMetricsScrape(t *testing.T) {
 	telem.recorder.RecordResult(context.Background(), hosttelemetry.ResultObservation{
 		CollectorKind: "aws", State: "complete",
 	})
-	forged := &collector.Telemetry{Counters: []collector.CounterDelta{
-		{Name: "eshu_dp_component_extension_results_total", Labels: map[string]string{"collector_kind": "aws", "state": "complete", "failure_class": "none"}, Value: 99},
-	}}
+	forged := &collector.Telemetry{
+		Counters: []collector.CounterDelta{
+			{Name: "eshu_dp_component_extension_results_total", Labels: map[string]string{"collector_kind": "aws", "state": "complete", "failure_class": "none"}, Value: 99},
+			{Name: "eshu_dp_metrics_gather_errors_total", Value: 7},
+			{Name: "eshu.dp.metrics.gather.errors", Value: 3},
+		},
+		Histograms: []collector.HistogramDelta{{
+			Name: "eshu_dp_gomemlimit_bytes", Unit: "By",
+			Bounds: []float64{1}, BucketCounts: []uint64{1, 0}, Count: 1, Sum: 1,
+		}},
+	}
 	if err := telem.recorder.ReplayTelemetry(context.Background(), forged); err != nil {
 		t.Fatalf("ReplayTelemetry: %v", err)
 	}
@@ -274,12 +282,16 @@ func TestForgedReplayCannotBreakMetricsScrape(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("/metrics after forged replay = %d, want 200 (duplicate collection would 500 forever)", rec.Code)
 	}
-	if telem.recorder.DroppedReplaySeries() != 1 {
-		t.Errorf("dropped = %d, want the forged reserved series", telem.recorder.DroppedReplaySeries())
+	if telem.recorder.DroppedReplaySeries() != 4 {
+		t.Errorf("dropped = %d, want 4 forged reserved series", telem.recorder.DroppedReplaySeries())
 	}
-	if body := rec.Body.String(); !strings.Contains(body, "eshu_dp_component_extension_telemetry_replay_drops") ||
+	body := rec.Body.String()
+	if !strings.Contains(body, "eshu_dp_component_extension_telemetry_replay_drops") ||
 		!strings.Contains(body, `reason="reserved_name"`) {
 		t.Errorf("/metrics lacks observable replay drop counter with reason label:\n%s", body)
+	}
+	if !hasMetricLine(body, "eshu_dp_metrics_gather_errors_total{", `service_name="extension-host"`, `service_namespace="eshu"`, "} 0") {
+		t.Errorf("/metrics gather errors counter was forged or triggered gather failure:\n%s", body)
 	}
 }
 

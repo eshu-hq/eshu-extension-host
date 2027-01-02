@@ -104,12 +104,14 @@ with the SDK validator, then replays it cumulatively onto its meter:
   a verdict page (retryable/terminal with no facts), which reports
   only its own delta, mirroring the stderr-figure rule.
 - Host-owned namespaces (`eshu_dp_component_extension_*` —
-  including the replay-drops counter itself — `extension_host_*`,
-  Go/process/Prometheus runtime families) may not be replayed: a
-  satellite series there could collide with a host instrument on the
-  shared registry or forge parity values, so it is dropped whole.
-  The check runs on the dot-normalized name, so
-  `eshu.dp.component.extension.*` and `extension.host.*` spellings
+  including the replay-drops counter itself —
+  `eshu_dp_gomemlimit*`, `eshu_dp_metrics_gather_errors*`,
+  `extension_host_*`, Go/process/Prometheus runtime families) may
+  not be replayed: a satellite series there could collide with a
+  host instrument on the shared registry or forge parity values, so
+  it is dropped whole. The check runs on the dot-normalized name, so
+  `eshu.dp.component.extension.*`, `eshu.dp.gomemlimit*`,
+  `eshu.dp.metrics.gather.errors*`, and `extension.host.*` spellings
   cannot bypass it. A normalized name replayed as one kind (counter
   vs histogram, regardless of unit) drops later deltas of the other
   kind, and a later delta whose histogram bounds differ from the

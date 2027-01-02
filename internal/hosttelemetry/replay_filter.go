@@ -25,6 +25,8 @@ func normalizeReplayName(name string) string {
 // in normalized (underscore) form.
 var reservedReplayPrefixes = []string{
 	"eshu_dp_component_extension_",
+	"eshu_dp_gomemlimit",
+	"eshu_dp_metrics_gather_errors",
 	"extension_host",
 	"go_",
 	"process_",
